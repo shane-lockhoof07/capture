@@ -1,0 +1,92 @@
+# The service. Two listeners, two Services:
+#   web     :8080  private: health now, the UI later. Keep it off the internet.
+#   intake  :8081  POST /api/capture and nothing else. The only part meant to
+#                  be published (e.g. Tailscale Funnel, a tunnel).
+# An overlay usually turns these into NodePorts and sets CAPTURE_VIKUNJA_URL.
+#
+# Secret capture-app (deploy/k8s/secrets.example.yaml):
+#   CAPTURE_DATABASE_URL, CAPTURE_MASTER_KEYS
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: capture
+spec:
+  type: ClusterIP
+  selector: { app: capture }
+  ports:
+    - { name: web, port: 8080, targetPort: 8080 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: intake
+  namespace: capture
+spec:
+  type: ClusterIP
+  selector: { app: capture }
+  ports:
+    - { name: intake, port: 8081, targetPort: 8081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capture
+  namespace: capture
+spec:
+  replicas: 1 # the rate limits are in memory
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: capture }
+  template:
+    metadata:
+      labels: { app: capture }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Wait for the schema before the listeners open.
+        - name: migrate
+          image: localhost:32000/capture:latest
+          args: ["migrate"]
+          envFrom:
+            - secretRef: { name: capture-app }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 128Mi, cpu: 500m }
+      containers:
+        - name: capture
+          image: localhost:32000/capture:latest
+          imagePullPolicy: Always
+          args: ["serve"]
+          ports:
+            - { name: web, containerPort: 8080 }
+            - { name: intake, containerPort: 8081 }
+          envFrom:
+            - secretRef: { name: capture-app }
+          env:
+            - { name: CAPTURE_VIKUNJA_URL, value: "http://vikunja.vikunja.svc.cluster.local:3456" }
+            - { name: TZ, value: America/Denver }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /healthz, port: web }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: web }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: { memory: 24Mi, cpu: 10m }
+            limits: { memory: 256Mi, cpu: "1" }

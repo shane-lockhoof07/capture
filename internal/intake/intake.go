@@ -1,0 +1,149 @@
+// Package intake is the one public endpoint: POST /api/capture.
+//
+// It is served on its own listener, which is all that is published to the
+// internet (Tailscale Funnel), so it does as little as possible: check the
+// device token, store the text, try to put it in the Vikunja Inbox for a few
+// seconds, answer. Replies are short sentences meant to be read aloud by
+// Siri, and never carry error details.
+package intake
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"capture/internal/store"
+)
+
+const (
+	MaxBody      = 4 << 10 // bytes
+	MaxTextRunes = 2000
+)
+
+// Routes a capture may name. The route decides the model policy (later
+// milestones); an unknown one is refused rather than guessed.
+var Routes = map[string]bool{"siri": true, "web": true, "api": true}
+
+type Store interface {
+	DeviceByTokenHash(ctx context.Context, hash []byte) (store.Device, error)
+	TouchDevice(ctx context.Context, id int64) error
+	InsertCapture(ctx context.Context, userID int64, deviceID *int64, route, text string) (int64, error)
+}
+
+type Handler struct {
+	Store   Store
+	Deliver func(ctx context.Context, captureID int64) error
+	// How long a request waits for the Inbox (and later the fast model)
+	// before answering "saved" anyway.
+	Wait      time.Duration
+	PerDevice *Limiter // per device
+	Global    *Limiter // all devices together (key 0)
+	Log       *slog.Logger
+}
+
+type request struct {
+	Text  string `json:"text"`
+	Route string `json:"route"`
+}
+
+type reply struct {
+	Message   string `json:"message"`
+	CaptureID int64  `json:"capture_id,omitempty"`
+}
+
+// Mux serves only the capture endpoint; everything else is 404.
+func (h *Handler) Mux() *http.ServeMux {
+	m := http.NewServeMux()
+	m.HandleFunc("POST /api/capture", h.capture)
+	return m
+}
+
+func (h *Handler) capture(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	w.Header().Set("Cache-Control", "no-store")
+
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !wellFormed(token) {
+		h.deny(w, r, "malformed token")
+		return
+	}
+	dev, err := h.Store.DeviceByTokenHash(ctx, HashToken(token))
+	if errors.Is(err, store.ErrNotFound) {
+		h.deny(w, r, "unknown or revoked token")
+		return
+	}
+	if err != nil {
+		h.Log.Error("device lookup", "err", err)
+		write(w, http.StatusServiceUnavailable, reply{Message: "Capture is unavailable right now. Try again in a minute."})
+		return
+	}
+	if !h.PerDevice.Allow(dev.ID) || !h.Global.Allow(0) {
+		h.Log.Warn("rate limited", "device", dev.ID)
+		write(w, http.StatusTooManyRequests, reply{Message: "Too many captures. Try again in a few minutes."})
+		return
+	}
+
+	var in request
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		write(w, http.StatusBadRequest, reply{Message: "That capture couldn't be read."})
+		return
+	}
+	text := strings.TrimSpace(in.Text)
+	route := strings.ToLower(strings.TrimSpace(in.Route))
+	if route == "" {
+		route = "api"
+	}
+	switch {
+	case text == "":
+		write(w, http.StatusBadRequest, reply{Message: "I didn't get any text."})
+		return
+	case !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxTextRunes:
+		write(w, http.StatusBadRequest, reply{Message: "That's too long for one capture."})
+		return
+	case !Routes[route]:
+		write(w, http.StatusBadRequest, reply{Message: "Unknown route."})
+		return
+	}
+
+	devID := dev.ID
+	id, err := h.Store.InsertCapture(ctx, dev.UserID, &devID, route, text)
+	if err != nil {
+		h.Log.Error("storing capture", "err", err)
+		write(w, http.StatusServiceUnavailable, reply{Message: "Capture is unavailable right now. Try again in a minute."})
+		return
+	}
+	if err := h.Store.TouchDevice(ctx, dev.ID); err != nil {
+		h.Log.Warn("touching device", "device", dev.ID, "err", err)
+	}
+	h.Log.Info("capture received", "capture", id, "device", dev.ID, "route", route, "chars", len(text))
+
+	// The capture is safe in the database from here on. Try the Inbox, but
+	// don't keep the phone waiting longer than Wait: the retry loop finishes
+	// what this doesn't.
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.Wait)
+	defer cancel()
+	if err := h.Deliver(dctx, id); err != nil {
+		h.Log.Warn("inbox delivery deferred", "capture", id, "err", err)
+		write(w, http.StatusAccepted, reply{Message: "Saved. It will reach your Inbox shortly.", CaptureID: id})
+		return
+	}
+	write(w, http.StatusOK, reply{Message: "Saved to your Inbox.", CaptureID: id})
+}
+
+func (h *Handler) deny(w http.ResponseWriter, r *http.Request, why string) {
+	h.Log.Warn("capture refused", "reason", why, "remote", r.RemoteAddr)
+	write(w, http.StatusUnauthorized, reply{Message: "This device isn't allowed to capture."})
+}
+
+func write(w http.ResponseWriter, status int, v reply) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

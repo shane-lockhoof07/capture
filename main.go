@@ -1,0 +1,410 @@
+// capture: say a thought to Siri, find it as a task in Vikunja.
+//
+// Settings (environment):
+//
+//	CAPTURE_DATABASE_URL   postgres://user:pass@host:5432/db?sslmode=disable   (required)
+//	CAPTURE_MASTER_KEYS    "1:<base64 32 bytes>"; seals Vikunja tokens (`capture new-master-key`)
+//	CAPTURE_VIKUNJA_URL    Vikunja's base URL as this service reaches it (required for serve)
+//	CAPTURE_WEB_ADDR       private listener: health, later the UI       (default :8080)
+//	CAPTURE_INTAKE_ADDR    public listener: POST /api/capture only       (default :8081)
+//	CAPTURE_REPLY_WAIT     how long a capture request waits before answering (default 8s)
+//	TZ                     time zone for "captured at" lines (default: the system's)
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"capture/internal/crypto"
+	"capture/internal/inbox"
+	"capture/internal/intake"
+	"capture/internal/store"
+	"capture/internal/vikunja"
+)
+
+const usage = `capture: voice notes into Vikunja
+
+  capture serve                                 run the service
+  capture migrate                               apply database migrations and exit
+  capture new-master-key                        print a key for CAPTURE_MASTER_KEYS
+  capture user-add <username> [--admin] [--name "Display Name"]
+  capture users
+  capture vikunja-token <username>              read the person's Vikunja API token from stdin, check it, save it sealed
+  capture inbox-project <username> <id|default> where raw captures land
+  capture projects <username>                   list the person's Vikunja projects (ids for inbox-project)
+  capture device-add <username> <device-name>   make a device token (shown once)
+  capture devices <username>
+  capture device-revoke <username> <device-name>
+`
+
+func main() {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "new-master-key" {
+		fmt.Println("1:" + crypto.NewKey())
+		return
+	}
+	if cmd == "help" || cmd == "-h" || cmd == "--help" {
+		fmt.Print(usage)
+		return
+	}
+
+	st, err := store.Open(ctx, mustEnv("CAPTURE_DATABASE_URL"))
+	if err != nil {
+		fail(err)
+	}
+	defer st.Close()
+
+	switch cmd {
+	case "migrate":
+		fmt.Println("schema up to date")
+	case "serve":
+		err = serve(ctx, log, st)
+	case "user-add":
+		err = userAdd(ctx, st, args)
+	case "users":
+		err = users(ctx, st)
+	case "vikunja-token":
+		err = vikunjaToken(ctx, st, args)
+	case "inbox-project":
+		err = inboxProject(ctx, st, args)
+	case "projects":
+		err = projects(ctx, st, args)
+	case "device-add":
+		err = deviceAdd(ctx, st, args)
+	case "devices":
+		err = devices(ctx, st, args)
+	case "device-revoke":
+		err = deviceRevoke(ctx, st, args)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fail(err)
+	}
+}
+
+func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
+	keys := mustKeys()
+	if !keys.Configured() {
+		return crypto.ErrNoKey
+	}
+	wait := 8 * time.Second
+	if v := os.Getenv("CAPTURE_REPLY_WAIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("CAPTURE_REPLY_WAIT: %w", err)
+		}
+		wait = d
+	}
+	d := &inbox.Deliverer{
+		Store:   st,
+		Vikunja: vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL")),
+		Keys:    keys,
+		Log:     log,
+	}
+	go d.RetryLoop(ctx, time.Minute)
+
+	in := &intake.Handler{
+		Store:   st,
+		Deliver: d.Deliver,
+		Wait:    wait,
+		// A person dictating: ten in a row, then one every two minutes.
+		PerDevice: intake.NewLimiter(10, 2*time.Minute),
+		// Everyone together: thirty in a row, then two a minute.
+		Global: intake.NewLimiter(30, 30*time.Second),
+		Log:    log,
+	}
+
+	web := http.NewServeMux()
+	web.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := st.Ping(c); err != nil {
+			http.Error(w, "database unreachable", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "ok")
+	})
+
+	servers := []*http.Server{
+		newServer(env("CAPTURE_WEB_ADDR", ":8080"), web),
+		newServer(env("CAPTURE_INTAKE_ADDR", ":8081"), in.Mux()),
+	}
+	errc := make(chan error, len(servers))
+	for _, s := range servers {
+		go func(s *http.Server) {
+			log.Info("listening", "addr", s.Addr)
+			if err := s.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errc <- err
+			}
+		}(s)
+	}
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		return err
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		_ = s.Shutdown(sctx)
+	}
+	return nil
+}
+
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
+// ---- admin commands
+
+func userAdd(ctx context.Context, st *store.Store, args []string) error {
+	fs := flag.NewFlagSet("user-add", flag.ExitOnError)
+	admin := fs.Bool("admin", false, "may manage other users")
+	name := fs.String("name", "", "display name")
+	if len(args) < 1 {
+		return errors.New("usage: capture user-add <username> [--admin] [--name ...]")
+	}
+	username := args[0]
+	_ = fs.Parse(args[1:])
+	id, err := st.CreateUser(ctx, username, *name, *admin)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("user %q created (id %d)\nnext: capture vikunja-token %s\n", username, id, username)
+	return nil
+}
+
+func users(ctx context.Context, st *store.Store) error {
+	us, err := st.Users(ctx)
+	if err != nil {
+		return err
+	}
+	for _, u := range us {
+		tok := "no Vikunja token"
+		if u.TokenSealed != "" {
+			tok = "Vikunja token saved"
+		}
+		inbox := "default project"
+		if u.InboxProjectID > 0 {
+			inbox = fmt.Sprintf("project %d", u.InboxProjectID)
+		}
+		fmt.Printf("%-4d %-16s admin=%-5v active=%-5v %s, inbox: %s\n", u.ID, u.Username, u.IsAdmin, u.Active, tok, inbox)
+	}
+	return nil
+}
+
+// vikunjaToken reads the token from stdin (hidden when typed), so it never
+// appears in a command line, shell history or process list.
+func vikunjaToken(ctx context.Context, st *store.Store, args []string) error {
+	u, err := oneUser(ctx, st, args, "capture vikunja-token <username>")
+	if err != nil {
+		return err
+	}
+	keys := mustKeys()
+	if !keys.Configured() {
+		return crypto.ErrNoKey
+	}
+	var token string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Vikunja API token (input hidden): ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		token = string(b)
+	} else {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return err
+		}
+		token = line
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("no token given")
+	}
+	vk := vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL"))
+	me, err := vk.Me(ctx, token)
+	if err != nil {
+		return fmt.Errorf("checking the token with Vikunja: %w", err)
+	}
+	sealed, err := keys.Seal(inbox.TokenContext(u.ID), token)
+	if err != nil {
+		return err
+	}
+	if err := st.SetVikunjaToken(ctx, u.ID, sealed); err != nil {
+		return err
+	}
+	fmt.Printf("saved: token belongs to Vikunja user %q (…%s); default project id %d\n",
+		me.Username, crypto.Last4(token), me.Settings.DefaultProjectID)
+	return nil
+}
+
+func inboxProject(ctx context.Context, st *store.Store, args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: capture inbox-project <username> <project-id|default>")
+	}
+	u, err := st.UserByUsername(ctx, args[0])
+	if err != nil {
+		return fmt.Errorf("user %q: %w", args[0], err)
+	}
+	var id int64
+	if args[1] != "default" {
+		if id, err = strconv.ParseInt(args[1], 10, 64); err != nil || id <= 0 {
+			return errors.New("project id must be a positive number, or 'default'")
+		}
+	}
+	return st.SetInboxProject(ctx, u.ID, id)
+}
+
+func projects(ctx context.Context, st *store.Store, args []string) error {
+	u, err := oneUser(ctx, st, args, "capture projects <username>")
+	if err != nil {
+		return err
+	}
+	if u.TokenSealed == "" {
+		return inbox.ErrNoToken
+	}
+	token, err := mustKeys().Open(inbox.TokenContext(u.ID), u.TokenSealed)
+	if err != nil {
+		return err
+	}
+	ps, err := vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL")).Projects(ctx, token)
+	if err != nil {
+		return err
+	}
+	for _, p := range ps {
+		if p.ID > 0 && !p.IsArchived { // negative ids are Vikunja's saved filters
+			fmt.Printf("%6d  %s\n", p.ID, p.Title)
+		}
+	}
+	return nil
+}
+
+func deviceAdd(ctx context.Context, st *store.Store, args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: capture device-add <username> <device-name>")
+	}
+	u, err := st.UserByUsername(ctx, args[0])
+	if err != nil {
+		return fmt.Errorf("user %q: %w", args[0], err)
+	}
+	token, hash, hint := intake.NewToken()
+	if _, err := st.CreateDevice(ctx, u.ID, args[1], hash, hint); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "device %q added for %s. Its token, shown only this once:\n", args[1], u.Username)
+	fmt.Println(token)
+	return nil
+}
+
+func devices(ctx context.Context, st *store.Store, args []string) error {
+	u, err := oneUser(ctx, st, args, "capture devices <username>")
+	if err != nil {
+		return err
+	}
+	ds, err := st.Devices(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	for _, d := range ds {
+		state := "active"
+		if d.RevokedAt != nil {
+			state = "revoked " + d.RevokedAt.Format("2006-01-02")
+		}
+		last := "never used"
+		if d.LastUsedAt != nil {
+			last = "last used " + d.LastUsedAt.Format("2006-01-02 15:04")
+		}
+		fmt.Printf("%-20s …%s  %s, %s\n", d.Name, d.Hint, state, last)
+	}
+	return nil
+}
+
+func deviceRevoke(ctx context.Context, st *store.Store, args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: capture device-revoke <username> <device-name>")
+	}
+	u, err := st.UserByUsername(ctx, args[0])
+	if err != nil {
+		return fmt.Errorf("user %q: %w", args[0], err)
+	}
+	if err := st.RevokeDevice(ctx, u.ID, args[1]); err != nil {
+		return fmt.Errorf("no active device %q for %s", args[1], u.Username)
+	}
+	fmt.Println("revoked")
+	return nil
+}
+
+// ---- helpers
+
+func oneUser(ctx context.Context, st *store.Store, args []string, use string) (store.User, error) {
+	if len(args) != 1 {
+		return store.User{}, errors.New("usage: " + use)
+	}
+	u, err := st.UserByUsername(ctx, args[0])
+	if err != nil {
+		return u, fmt.Errorf("user %q: %w", args[0], err)
+	}
+	return u, nil
+}
+
+func mustKeys() *crypto.Keyring {
+	k, err := crypto.Parse(os.Getenv("CAPTURE_MASTER_KEYS"))
+	if err != nil {
+		fail(fmt.Errorf("CAPTURE_MASTER_KEYS: %w", err))
+	}
+	return k
+}
+
+func mustEnv(k string) string {
+	v := os.Getenv(k)
+	if v == "" {
+		fail(fmt.Errorf("%s is not set", k))
+	}
+	return v
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "capture:", err)
+	os.Exit(1)
+}
