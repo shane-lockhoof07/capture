@@ -46,22 +46,6 @@ type Project struct {
 	IsArchived  bool   `json:"is_archived"`
 }
 
-type User struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Settings struct {
-		DefaultProjectID int64 `json:"default_project_id"`
-	} `json:"settings"`
-}
-
-// Me returns the token's owner; used to check a token before saving it and
-// to find the default project.
-func (c *Client) Me(ctx context.Context, token string) (User, error) {
-	var u User
-	err := c.do(ctx, token, http.MethodGet, "/api/v1/user", nil, &u)
-	return u, err
-}
-
 func (c *Client) Projects(ctx context.Context, token string) ([]Project, error) {
 	var out []Project
 	err := c.do(ctx, token, http.MethodGet, "/api/v1/projects?per_page=500", nil, &out)

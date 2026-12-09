@@ -74,12 +74,12 @@ type fakeVikunja struct {
 func newFakeVikunja(t *testing.T) *fakeVikunja {
 	f := &fakeVikunja{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/user", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v1/projects", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tk_good" {
 			w.WriteHeader(401)
 			return
 		}
-		io.WriteString(w, `{"id":1,"username":"alex","settings":{"default_project_id":5}}`)
+		io.WriteString(w, `[{"id":3,"title":"Inbox","is_archived":true},{"id":4,"title":"Garden"},{"id":5,"title":" inbox "}]`)
 	})
 	mux.HandleFunc("PUT /api/v1/projects/{id}/tasks", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(f.delay)
@@ -140,7 +140,17 @@ func setup(t *testing.T) (*Deliverer, *fakeVikunja, int64) {
 	return d, fv, uid
 }
 
-func TestDeliverToDefaultProject(t *testing.T) {
+func TestFindInbox(t *testing.T) {
+	ps := []vikunja.Project{{ID: 1, Title: "Work"}, {ID: 2, Title: "Inbox"}}
+	if FindInbox(ps) != 2 || FindInbox(ps[:1]) != 0 {
+		t.Fatal("single inbox")
+	}
+	if FindInbox(append(ps, vikunja.Project{ID: 3, Title: "INBOX"})) != 0 {
+		t.Fatal("two inboxes must be ambiguous")
+	}
+}
+
+func TestDeliverFindsInboxProject(t *testing.T) {
 	d, fv, uid := setup(t)
 	ctx := context.Background()
 	id, _ := d.Store.InsertCapture(ctx, uid, nil, "siri", "remind me to call the dentist")
@@ -153,6 +163,9 @@ func TestDeliverToDefaultProject(t *testing.T) {
 	}
 	if fv.project[0] != 5 || fv.auth[0] != "Bearer tk_good" || fv.tasks[0]["title"] != "Remind me to call the dentist" {
 		t.Fatalf("vikunja got project %v auth %v task %v", fv.project, fv.auth, fv.tasks)
+	}
+	if u, _ := d.Store.UserByID(ctx, uid); u.InboxProjectID != 5 {
+		t.Fatalf("inbox project not remembered: %d", u.InboxProjectID)
 	}
 	// Delivering again is a no-op, not a second task.
 	if err := d.Deliver(ctx, id); err != nil || len(fv.tasks) != 1 {

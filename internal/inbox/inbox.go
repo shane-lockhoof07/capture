@@ -24,10 +24,28 @@ var ErrNoToken = errors.New("no Vikunja token saved for this user")
 
 // TokenContext is the associated data a user's Vikunja token is sealed with:
 // a sealed token copied to another user's row won't open.
+// ErrNoInbox: no inbox project chosen, and no project called "Inbox" to fall back on.
+var ErrNoInbox = errors.New("no inbox project: none is called \"Inbox\"; choose one with `capture inbox-project`")
+
+// FindInbox returns the id of the person's unarchived project titled
+// "Inbox" (any case), or 0 if there isn't exactly one.
+func FindInbox(ps []vikunja.Project) int64 {
+	var id int64
+	for _, p := range ps {
+		if !p.IsArchived && strings.EqualFold(strings.TrimSpace(p.Title), "inbox") {
+			if id != 0 {
+				return 0
+			}
+			id = p.ID
+		}
+	}
+	return id
+}
+
 func TokenContext(userID int64) string { return fmt.Sprintf("user:%d:vikunja_token", userID) }
 
 type Vikunja interface {
-	Me(ctx context.Context, token string) (vikunja.User, error)
+	Projects(ctx context.Context, token string) ([]vikunja.Project, error)
 	CreateTask(ctx context.Context, token string, projectID int64, title, descriptionHTML string) (vikunja.Task, error)
 }
 
@@ -93,13 +111,18 @@ func (d *Deliverer) create(ctx context.Context, c store.Capture) (int64, error) 
 	}
 	project := u.InboxProjectID
 	if project == 0 {
-		me, err := d.Vikunja.Me(ctx, token)
+		// Vikunja won't tell an API token its owner's default project
+		// (/api/v1/user takes only a login session), so look for the project
+		// Vikunja makes for every new account, "Inbox", and remember it.
+		ps, err := d.Vikunja.Projects(ctx, token)
 		if err != nil {
 			return 0, err
 		}
-		project = me.Settings.DefaultProjectID
-		if project == 0 {
-			return 0, errors.New("no inbox project: set one with `capture inbox-project`, or a default project in Vikunja")
+		if project = FindInbox(ps); project == 0 {
+			return 0, ErrNoInbox
+		}
+		if err := d.Store.SetInboxProject(ctx, u.ID, project); err != nil {
+			return 0, err
 		}
 	}
 	t, err := d.Vikunja.CreateTask(ctx, token, project, Title(c.RawText), Description(c.RawText, c.Route, c.ReceivedAt.In(d.loc())))

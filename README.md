@@ -52,7 +52,7 @@ Then, inside the pod (`kubectl -n capture exec -it deploy/capture -- /capture â€
 capture user-add alex --admin
 capture vikunja-token alex           # paste a Vikunja API token; it's checked, then stored sealed
 capture projects alex                # optional: pick an Inbox project
-capture inbox-project alex 12        # (otherwise your Vikunja default project is used)
+capture inbox-project alex 12        # (otherwise your project called "Inbox" is used)
 capture device-add alex iphone       # prints the phone's token, once
 ```
 

@@ -43,7 +43,7 @@ const usage = `capture: voice notes into Vikunja
   capture user-add <username> [--admin] [--name "Display Name"]
   capture users
   capture vikunja-token <username>              read the person's Vikunja API token from stdin, check it, save it sealed
-  capture inbox-project <username> <id|default> where raw captures land
+  capture inbox-project <username> <id|auto>    where raw captures land (auto: the project called "Inbox")
   capture projects <username>                   list the person's Vikunja projects (ids for inbox-project)
   capture device-add <username> <device-name>   make a device token (shown once)
   capture devices <username>
@@ -215,7 +215,7 @@ func users(ctx context.Context, st *store.Store) error {
 		if u.TokenSealed != "" {
 			tok = "Vikunja token saved"
 		}
-		inbox := "default project"
+		inbox := "auto (\"Inbox\")"
 		if u.InboxProjectID > 0 {
 			inbox = fmt.Sprintf("project %d", u.InboxProjectID)
 		}
@@ -256,7 +256,8 @@ func vikunjaToken(ctx context.Context, st *store.Store, args []string) error {
 		return errors.New("no token given")
 	}
 	vk := vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL"))
-	me, err := vk.Me(ctx, token)
+	// An API token can't read /api/v1/user, so listing projects is the check.
+	ps, err := vk.Projects(ctx, token)
 	if err != nil {
 		return fmt.Errorf("checking the token with Vikunja: %w", err)
 	}
@@ -267,23 +268,34 @@ func vikunjaToken(ctx context.Context, st *store.Store, args []string) error {
 	if err := st.SetVikunjaToken(ctx, u.ID, sealed); err != nil {
 		return err
 	}
-	fmt.Printf("saved: token belongs to Vikunja user %q (…%s); default project id %d\n",
-		me.Username, crypto.Last4(token), me.Settings.DefaultProjectID)
+	fmt.Printf("saved: token …%s works and sees %d project(s)\n", crypto.Last4(token), len(ps))
+	if u.InboxProjectID != 0 {
+		fmt.Printf("captures go to project %d (change with `capture inbox-project`)\n", u.InboxProjectID)
+		return nil
+	}
+	if id := inbox.FindInbox(ps); id != 0 {
+		if err := st.SetInboxProject(ctx, u.ID, id); err != nil {
+			return err
+		}
+		fmt.Printf("captures go to your \"Inbox\" project (%d)\n", id)
+		return nil
+	}
+	fmt.Println("no project called \"Inbox\": list them with `capture projects` and pick one with `capture inbox-project`")
 	return nil
 }
 
 func inboxProject(ctx context.Context, st *store.Store, args []string) error {
 	if len(args) != 2 {
-		return errors.New("usage: capture inbox-project <username> <project-id|default>")
+		return errors.New("usage: capture inbox-project <username> <project-id|auto>")
 	}
 	u, err := st.UserByUsername(ctx, args[0])
 	if err != nil {
 		return fmt.Errorf("user %q: %w", args[0], err)
 	}
 	var id int64
-	if args[1] != "default" {
+	if args[1] != "auto" {
 		if id, err = strconv.ParseInt(args[1], 10, 64); err != nil || id <= 0 {
-			return errors.New("project id must be a positive number, or 'default'")
+			return errors.New("project id must be a positive number, or 'auto'")
 		}
 	}
 	return st.SetInboxProject(ctx, u.ID, id)
