@@ -25,6 +25,51 @@ func TestRequest(t *testing.T) {
 	}
 }
 
+func TestCalendarNotes(t *testing.T) {
+	cal := calendar(time.Date(2026, 12, 9, 10, 15, 0, 0, denver)) // a Wednesday
+	for _, want := range []string{
+		`Fri 2026-12-11 ("end of the week", "this week")`,
+		`Sat 2026-12-12 ("this weekend")`,
+		`Mon 2026-12-14 ("next week")`,
+		`Thu 2026-12-31 ("end of the month")`,
+	} {
+		if !strings.Contains(cal, want) {
+			t.Errorf("calendar lacks %s", want)
+		}
+	}
+	if strings.Count(cal, "this weekend") != 1 || strings.Count(cal, `"next week"`) != 1 {
+		t.Errorf("notes repeat:\n%s", cal)
+	}
+}
+
+func TestGuessesAreDropped(t *testing.T) {
+	in := input() // "remind me to call mom tomorrow", a Wednesday morning
+	in.Today = "Daily"
+	res, _ := Parse(`{"tasks":[{"title":"Call mom","project":"Inbox","time_words":"","due":"2026-12-09 21:00",
+		"priority_words":"","priority":3,"subtasks":[]}],"confidence":0.9}`, in)
+	if task := res.Tasks[0]; task.Due != nil || task.Priority != 0 || task.Project != "Inbox" {
+		t.Fatalf("guesses kept: %+v", task)
+	}
+	res, _ = Parse(`{"tasks":[{"title":"Call mom","project":"Inbox","time_words":"tomorrow","due":"2026-12-10 17:00",
+		"priority_words":"urgent","priority":4,"subtasks":[]}],"confidence":0.9}`, in)
+	if task := res.Tasks[0]; task.Due == nil || task.Priority != 0 {
+		t.Fatalf("quoted words not in the note must not count: %+v", task)
+	}
+	// Due today -> Daily; in Daily but due tomorrow -> back to the Inbox.
+	in.Text = "call mom at 3"
+	res, _ = Parse(`{"tasks":[{"title":"Call mom","project":"Inbox","time_words":"at 3","due":"2026-12-09 15:00",
+		"priority_words":"","priority":0,"subtasks":[]}],"confidence":0.9}`, in)
+	if res.Tasks[0].Project != "Daily" {
+		t.Fatalf("due today should be Daily: %+v", res.Tasks[0])
+	}
+	in.Text = "gym tomorrow at 7"
+	res, _ = Parse(`{"tasks":[{"title":"Go to the gym","project":"Daily","time_words":"tomorrow at 7","due":"2026-12-10 07:00",
+		"priority_words":"","priority":0,"subtasks":[]}],"confidence":0.9}`, in)
+	if res.Tasks[0].Project != "Inbox" {
+		t.Fatalf("not today should leave Daily: %+v", res.Tasks[0])
+	}
+}
+
 func TestParse(t *testing.T) {
 	in := input()
 	res, err := Parse(`{"tasks":[{"title":"call mom.","project":"daily","time_words":"tomorrow","due":"2026-12-10 17:00","priority":9,"subtasks":[" "]},

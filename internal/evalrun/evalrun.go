@@ -22,6 +22,7 @@ import (
 type Set struct {
 	Timezone string           `json:"timezone"`
 	Projects []sorter.Project `json:"projects"`
+	Today    string           `json:"today_project"`
 	Cases    []Case           `json:"cases"`
 }
 
@@ -96,7 +97,7 @@ func Run(ctx context.Context, hub *modelhub.Client, set Set, variants []Variant,
 	var jobs []job
 	for _, v := range variants {
 		for _, c := range set.Cases {
-			in := sorter.Input{Text: c.Text, Now: c.Now.In(loc), Projects: set.Projects, Think: v.Think}
+			in := sorter.Input{Text: c.Text, Now: c.Now.In(loc), Projects: set.Projects, Today: set.Today, Think: v.Think}
 			st, err := hub.Submit(ctx, modelhub.Request{Model: v.Model, Endpoint: "chat", Priority: "bulk",
 				Kind: "eval", Ref: fmt.Sprintf("eval-%s-%d", v.Name, c.ID), Body: sorter.Request(in, v.Model)})
 			if err != nil {

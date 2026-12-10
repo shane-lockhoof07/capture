@@ -29,7 +29,11 @@ type Input struct {
 	Text     string
 	Now      time.Time // when it was said, in the person's time zone
 	Projects []Project // the first is where anything unplaceable goes (the Inbox)
-	Think    bool      // let a thinking model think first (slower)
+	// Today names the project for to-dos due today (e.g. "Daily"), or "".
+	// A task due today that would land in the first project goes there,
+	// and a task there that isn't due today goes back to the first project.
+	Today string
+	Think bool // let a thinking model think first (slower)
 }
 
 // Task is one sorted task.
@@ -74,10 +78,12 @@ Due date (local time, "YYYY-MM-DD HH:MM", or "" for none)
 - "in N minutes/hours": exactly that long after now.
 - A weekday name means the next one after today; said on that same weekday, it means a week later.
 - If the note corrects itself ("Thursday, no actually Friday"), use the correction.
-- Use the calendar below; do not compute dates yourself.
+- Use the calendar below; do not compute dates yourself. Its notes say which day "this weekend", "end of the week" and "next week" mean.
+- time_words: copy the exact words from the note that say when (e.g. "tomorrow morning"). If the note says nothing about when, time_words is "" and due is "".
 
 Priority (0-5)
 - "urgent", "ASAP", "right away": 4. "important", "high priority": 3. "someday", "no rush", "not important", "when I get a chance": 1. Otherwise 0.
+- priority_words: copy the exact words from the note that say how urgent it is. If there are none, priority_words is "" and priority is 0. Never guess urgency from the topic.
 
 Confidence: 0 to 1, how sure you are of the whole answer.`
 
@@ -111,17 +117,37 @@ func calendar(now time.Time) string {
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	for i := 0; i <= 40; i++ {
 		d := day.AddDate(0, 0, i)
-		label := ""
+		var notes []string
 		switch i {
 		case 0:
-			label = " (today)"
+			notes = append(notes, "today")
 		case 1:
-			label = " (tomorrow)"
+			notes = append(notes, "tomorrow")
 		}
-		fmt.Fprintf(&b, "%s %s%s\n", d.Format("Mon"), d.Format("2006-01-02"), label)
+		// The week runs Monday to Sunday.
+		thisWeek := i < 7-weekdayIndex(day)
+		switch {
+		case d.Weekday() == time.Saturday && thisWeek:
+			notes = append(notes, `"this weekend"`)
+		case d.Weekday() == time.Friday && thisWeek:
+			notes = append(notes, `"end of the week", "this week"`)
+		case d.Weekday() == time.Monday && i > 0 && i <= 7:
+			notes = append(notes, `"next week"`)
+		}
+		if d.AddDate(0, 0, 1).Day() == 1 {
+			notes = append(notes, `"end of the month"`)
+		}
+		line := d.Format("Mon 2006-01-02")
+		if len(notes) > 0 {
+			line += " (" + strings.Join(notes, "; ") + ")"
+		}
+		b.WriteString(line + "\n")
 	}
 	return b.String()
 }
+
+// weekdayIndex is 0 for Monday ... 6 for Sunday.
+func weekdayIndex(t time.Time) int { return (int(t.Weekday()) + 6) % 7 }
 
 func schema(projects []string) map[string]any {
 	return map[string]any{
@@ -132,14 +158,15 @@ func schema(projects []string) map[string]any {
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"title":      map[string]any{"type": "string"},
-						"project":    map[string]any{"type": "string", "enum": projects},
-						"time_words": map[string]any{"type": "string"},
-						"due":        map[string]any{"type": "string"},
-						"priority":   map[string]any{"type": "integer", "minimum": 0, "maximum": 5},
-						"subtasks":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"title":          map[string]any{"type": "string"},
+						"project":        map[string]any{"type": "string", "enum": projects},
+						"time_words":     map[string]any{"type": "string"},
+						"due":            map[string]any{"type": "string"},
+						"priority_words": map[string]any{"type": "string"},
+						"priority":       map[string]any{"type": "integer", "minimum": 0, "maximum": 5},
+						"subtasks":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					},
-					"required": []string{"title", "project", "time_words", "due", "priority", "subtasks"},
+					"required": []string{"title", "project", "time_words", "due", "priority_words", "priority", "subtasks"},
 				},
 			},
 			"confidence": map[string]any{"type": "number", "minimum": 0, "maximum": 1},
@@ -155,11 +182,13 @@ var ErrUnreadable = errors.New("the model's reply is not the expected JSON")
 func Parse(content string, in Input) (Result, error) {
 	var raw struct {
 		Tasks []struct {
-			Title    string   `json:"title"`
-			Project  string   `json:"project"`
-			Due      string   `json:"due"`
-			Priority int      `json:"priority"`
-			Subtasks []string `json:"subtasks"`
+			Title         string   `json:"title"`
+			Project       string   `json:"project"`
+			TimeWords     *string  `json:"time_words"`
+			Due           string   `json:"due"`
+			PriorityWords *string  `json:"priority_words"`
+			Priority      int      `json:"priority"`
+			Subtasks      []string `json:"subtasks"`
 		} `json:"tasks"`
 		Confidence float64 `json:"confidence"`
 	}
@@ -193,6 +222,14 @@ func Parse(content string, in Input) (Result, error) {
 				res.Problems = append(res.Problems, fmt.Sprintf("unknown project %q", t.Project))
 			}
 		}
+		// A due date or priority needs words in the note behind it: a model
+		// that quotes nothing (or words that aren't there) is guessing.
+		if t.PriorityWords != nil && !said(*t.PriorityWords, in.Text) {
+			out.Priority = 0
+		}
+		if t.TimeWords != nil && !said(*t.TimeWords, in.Text) {
+			t.Due = ""
+		}
 		if d := strings.TrimSpace(t.Due); d != "" {
 			if when, err := time.ParseInLocation("2006-01-02 15:04", d, in.Now.Location()); err == nil {
 				out.Due = &when
@@ -207,9 +244,43 @@ func Parse(content string, in Input) (Result, error) {
 				out.Subtasks = append(out.Subtasks, s)
 			}
 		}
+		if in.Today != "" {
+			dueToday := out.Due != nil && out.Due.In(in.Now.Location()).Format("2006-01-02") == in.Now.Format("2006-01-02")
+			switch {
+			case dueToday && out.Project == def:
+				out.Project = in.Today
+			case out.Project == in.Today && out.Due != nil && !dueToday:
+				out.Project = def
+			}
+		}
 		res.Tasks = append(res.Tasks, out)
 	}
 	return res, nil
+}
+
+// said reports whether the quoted words occur in the note: every word of
+// the quote, ignoring case and punctuation. An empty quote is "nothing said".
+func said(quote, text string) bool {
+	q := wordsOf(quote)
+	if len(q) == 0 {
+		return false
+	}
+	have := map[string]bool{}
+	for _, w := range wordsOf(text) {
+		have[w] = true
+	}
+	for _, w := range q {
+		if !have[w] {
+			return false
+		}
+	}
+	return true
+}
+
+func wordsOf(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r > 127)
+	})
 }
 
 // cleanTitle trims a title to one tidy line of at most 120 characters.
