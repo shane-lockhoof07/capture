@@ -72,6 +72,9 @@ spec:
             - { name: intake, containerPort: 8081 }
           envFrom:
             - secretRef: { name: capture-app }
+            # MODELHUB_TOKEN for model-hub's GPU queue (the model lane); an
+            # overlay sets MODELHUB_URL and the egress to it.
+            - secretRef: { name: capture-modelhub, optional: true }
           env:
             - { name: CAPTURE_VIKUNJA_URL, value: "http://vikunja.vikunja.svc.cluster.local:3456" }
             - { name: TZ, value: America/Denver }

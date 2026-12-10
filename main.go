@@ -8,6 +8,8 @@
 //	CAPTURE_WEB_ADDR       private listener: health, later the UI       (default :8080)
 //	CAPTURE_INTAKE_ADDR    public listener: POST /api/capture only       (default :8081)
 //	TZ                     time zone for "captured at" lines (default: the system's)
+//	MODELHUB_URL           model-hub, for the model lane and `eval` (e.g. http://10.43.77.79:8080)
+//	MODELHUB_TOKEN         capture's app token there
 package main
 
 import (
@@ -28,8 +30,10 @@ import (
 	"golang.org/x/term"
 
 	"capture/internal/crypto"
+	"capture/internal/evalrun"
 	"capture/internal/inbox"
 	"capture/internal/intake"
+	"capture/internal/modelhub"
 	"capture/internal/store"
 	"capture/internal/vikunja"
 )
@@ -47,6 +51,7 @@ const usage = `capture: voice notes into Vikunja
   capture device-add <username> <device-name>   make a device token (shown once)
   capture devices <username>
   capture device-revoke <username> <device-name>
+  capture eval -models a,b[+think] [-cases file]  sort sample captures with each model (via model-hub) and score them
 `
 
 func main() {
@@ -61,6 +66,12 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "new-master-key" {
 		fmt.Println("1:" + crypto.NewKey())
+		return
+	}
+	if cmd == "eval" {
+		if err := runEval(ctx, args); err != nil {
+			fail(err)
+		}
 		return
 	}
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {
@@ -409,4 +420,40 @@ func env(k, def string) string {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "capture:", err)
 	os.Exit(1)
+}
+
+// runEval sorts the sample captures with each model and prints a Markdown
+// report; progress goes to stderr. Cases come from -cases or stdin.
+func runEval(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("eval", flag.ExitOnError)
+	models := fs.String("models", "", "comma-separated models; add +think to let one think")
+	cases := fs.String("cases", "", "cases file (default: stdin)")
+	fs.Parse(args)
+	vs := evalrun.ParseVariants(*models)
+	if len(vs) == 0 {
+		return errors.New("usage: capture eval -models qwen3.5:4b,qwen3.5:9b [-cases cases.json]")
+	}
+	in := os.Stdin
+	if *cases != "" {
+		f, err := os.Open(*cases)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	set, err := evalrun.Load(in)
+	if err != nil {
+		return fmt.Errorf("cases: %w", err)
+	}
+	hub := modelhub.New(mustEnv("MODELHUB_URL"), mustEnv("MODELHUB_TOKEN"))
+	start := time.Now()
+	fmt.Fprintf(os.Stderr, "queueing %d cases x %d models\n", len(set.Cases), len(vs))
+	out, err := evalrun.Run(ctx, hub, set, vs, os.Stderr)
+	if err != nil {
+		return err
+	}
+	evalrun.Report(os.Stdout, set, vs, out)
+	fmt.Printf("\nRun took %s.\n", time.Since(start).Round(time.Second))
+	return nil
 }
