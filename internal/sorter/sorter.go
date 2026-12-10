@@ -222,12 +222,14 @@ func Parse(content string, in Input) (Result, error) {
 				res.Problems = append(res.Problems, fmt.Sprintf("unknown project %q", t.Project))
 			}
 		}
-		// A due date or priority needs words in the note behind it: a model
-		// that quotes nothing (or words that aren't there) is guessing.
+		// A priority needs words in the note behind it: a model that quotes
+		// nothing, or words that aren't there, is guessing from the topic.
+		// A due date only needs a quote: models often quote the resolved day
+		// ("Thursday") instead of the words said ("tomorrow").
 		if t.PriorityWords != nil && !said(*t.PriorityWords, in.Text) {
 			out.Priority = 0
 		}
-		if t.TimeWords != nil && !said(*t.TimeWords, in.Text) {
+		if t.TimeWords != nil && strings.TrimSpace(*t.TimeWords) == "" {
 			t.Due = ""
 		}
 		if d := strings.TrimSpace(t.Due); d != "" {
