@@ -106,6 +106,24 @@ func Run(ctx context.Context, hub *modelhub.Client, set Set, variants []Variant,
 			jobs = append(jobs, job{v, c, st.ID, in})
 		}
 	}
+	// If the run is stopped, withdraw what it queued, so the GPU doesn't
+	// work on answers nobody will read.
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		n := 0
+		for _, j := range jobs {
+			if hub.Cancel(cctx, j.id) == nil {
+				n++
+			}
+		}
+		if progress != nil {
+			fmt.Fprintf(progress, "stopped: withdrew %d queued requests\n", n)
+		}
+	}()
 	out := map[string][]Outcome{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
