@@ -258,24 +258,25 @@ func Parse(content string, in Input) (Result, error) {
 	return res, nil
 }
 
-// said reports whether the quoted words occur in the note: every word of
-// the quote, ignoring case and punctuation. An empty quote is "nothing said".
+// said reports whether a quote comes from the note: at least one of its
+// real words (not "at", "the", ...) occurs there, ignoring case. Models
+// paraphrase quotes a little ("tomorrow (Thursday)"), so one word is
+// enough; an empty or made-up quote is "nothing said".
 func said(quote, text string) bool {
-	q := wordsOf(quote)
-	if len(q) == 0 {
-		return false
-	}
 	have := map[string]bool{}
 	for _, w := range wordsOf(text) {
 		have[w] = true
 	}
-	for _, w := range q {
-		if !have[w] {
-			return false
+	for _, w := range wordsOf(quote) {
+		if !small[w] && have[w] {
+			return true
 		}
 	}
-	return true
+	return false
 }
+
+var small = map[string]bool{"a": true, "an": true, "the": true, "at": true, "on": true, "in": true, "by": true,
+	"of": true, "to": true, "for": true, "it": true, "is": true, "and": true, "or": true}
 
 func wordsOf(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
