@@ -8,8 +8,8 @@ sorted by a language model running on your own computer.
                      →  Vikunja: "Call the dentist about the cleaning", project Health, due Monday
 ```
 
-> **Status: early.** Captures reach the Vikunja Inbox. The model passes are
-> next (see [Roadmap](#roadmap)).
+> **Status: early.** Captures reach the Vikunja Inbox and a fast model sorts
+> them. The overnight pass is next (see [Roadmap](#roadmap)).
 
 ## How it works
 
@@ -18,13 +18,25 @@ sorted by a language model running on your own computer.
 2. The service stores the text, then creates the task in your Vikunja
    **Inbox** straight away, before any model is involved, so nothing is lost
    when the model's computer is asleep.
-3. *(Coming)* A small, fast model tidies the task within seconds: title,
-   project, due date, priority, labels. Overnight, a large model goes over
-   the day's captures again, and leaves alone anything you've edited since.
+3. A small, fast model tidies the task within seconds: title, project, due
+   date, priority, and subtasks as a checklist. A capture holding several
+   unrelated things becomes several tasks. The model calls go through
+   [model-hub](https://github.com/shane-lockhoof07/model-hub)'s GPU queue.
+4. *(Coming)* Overnight, a large model goes over the day's captures again.
+
+The model picks projects by their **Vikunja descriptions**: write a line or
+two in each project's description saying what belongs there (and what
+doesn't). A project called "Daily" (`CAPTURE_TODAY_PROJECT`) collects small
+to-dos due today.
+
+Nothing you changed is overwritten: if you edit a task before the model
+finishes, its suggestion is added as a comment instead.
 
 The input form decides which model goes first: a quick dictation gets the
-fast model now and the large one overnight; a long brain dump, or one that
-starts with "think about…", goes straight to the large model.
+fast model now and the large one overnight; a long brain dump (over 120
+words), or one that starts with "think about", "plan" or "break down", goes
+straight to the large model, which runs at night. So does a capture the fast
+model wasn't sure about.
 
 ### Two listeners
 
@@ -86,8 +98,8 @@ run against a database whose name doesn't contain `test` (or is `ci`).
 ## Roadmap
 
 - [x] Intake, device tokens, raw capture into the Vikunja Inbox, retries
-- [ ] Evaluation set and harness to choose the models by measurement
-- [ ] Fast pass (local model via Ollama), route policies, escalation rules
+- [x] Evaluation set and harness to choose the models by measurement (`capture eval`)
+- [x] Fast pass (local model via model-hub's queue), escalation rules
 - [ ] Overnight pass with the large model; edits made by people are respected
 - [ ] Web form for long text ("think hard"), status and settings page
 - [ ] Wake-on-LAN for the model machine; a desk-display card to start a missed night's run

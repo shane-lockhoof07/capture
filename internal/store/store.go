@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -265,6 +265,109 @@ func (s *Store) CaptureByID(ctx context.Context, id int64) (Capture, error) {
 		return c, ErrNotFound
 	}
 	return c, err
+}
+
+// ---- the model pass
+
+// Sorting is a capture waiting for, or being worked on by, the model pass.
+type Sorting struct {
+	Capture
+	Lane        string
+	Why         string
+	RequestID   int64 // 0: no model-hub request out
+	SortAttempt int
+	LastWriteAt time.Time
+	ExtraTasks  []int64
+}
+
+// QueueSort marks an Inboxed capture for the model pass.
+func (s *Store) QueueSort(ctx context.Context, id int64, lane, why string) error {
+	return s.exec1(ctx, `
+		UPDATE captures SET sort_state = 'pending', sort_lane = $2, sort_why = NULLIF($3, ''),
+		       sort_request_id = NULL, sort_attempts = 0, sort_error = NULL, sort_next_at = NULL
+		WHERE id = $1 AND state = 'in_inbox'`, id, lane, why)
+}
+
+// PendingSorts lists captures waiting for the model pass whose back-off is
+// over, oldest first.
+func (s *Store) PendingSorts(ctx context.Context, limit int) ([]Sorting, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, user_id, route, raw_text, vikunja_task_id, received_at,
+		       sort_lane, COALESCE(sort_why, ''), COALESCE(sort_request_id, 0), sort_attempts,
+		       COALESCE(last_write_at, received_at), extra_task_ids
+		FROM captures
+		WHERE sort_state = 'pending' AND (sort_next_at IS NULL OR sort_next_at <= now())
+		ORDER BY received_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Sorting
+	for rows.Next() {
+		var c Sorting
+		var extra pq.Int64Array
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Route, &c.RawText, &c.VikunjaTaskID, &c.ReceivedAt,
+			&c.Lane, &c.Why, &c.RequestID, &c.SortAttempt, &c.LastWriteAt, &extra); err != nil {
+			return nil, err
+		}
+		c.ExtraTasks = extra
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// SortWaiting counts captures waiting for a model, and when the oldest arrived.
+func (s *Store) SortWaiting(ctx context.Context) (int, *time.Time, error) {
+	var n int
+	var oldest *time.Time
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*), min(received_at) FROM captures WHERE sort_state = 'pending'`).Scan(&n, &oldest)
+	return n, oldest, err
+}
+
+// SetSortRequest records the model-hub request that is out for a capture.
+func (s *Store) SetSortRequest(ctx context.Context, id, requestID int64) error {
+	var v any
+	if requestID > 0 {
+		v = requestID
+	}
+	return s.exec1(ctx, `UPDATE captures SET sort_request_id = $2 WHERE id = $1`, id, v)
+}
+
+// SortRetry records a failed try; after `max` tries the capture is given up.
+func (s *Store) SortRetry(ctx context.Context, id int64, msg string, wait time.Duration, max int) (gaveUp bool, err error) {
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	err = s.db.QueryRowContext(ctx, `
+		UPDATE captures
+		SET sort_attempts = sort_attempts + 1, sort_error = $2, sort_request_id = NULL,
+		    sort_next_at = now() + make_interval(secs => $3),
+		    sort_state = CASE WHEN sort_attempts + 1 >= $4 THEN 'failed' ELSE sort_state END
+		WHERE id = $1 RETURNING sort_state = 'failed'`, id, msg, wait.Seconds(), max).Scan(&gaveUp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return gaveUp, err
+}
+
+// AddExtraTask records a task made for one part of a split capture, as soon
+// as it exists, so a crash half way doesn't make it twice.
+func (s *Store) AddExtraTask(ctx context.Context, id, taskID int64) error {
+	return s.exec1(ctx, `UPDATE captures SET extra_task_ids = array_append(extra_task_ids, $2), last_write_at = now() WHERE id = $1`, id, taskID)
+}
+
+// TouchWrite records that this service just changed the capture's task(s).
+func (s *Store) TouchWrite(ctx context.Context, id int64) error {
+	return s.exec1(ctx, `UPDATE captures SET last_write_at = now() WHERE id = $1`, id)
+}
+
+// FinishSort records the outcome: state fast, strong or skipped.
+func (s *Store) FinishSort(ctx context.Context, id int64, state, model string) error {
+	return s.exec1(ctx, `
+		UPDATE captures SET sort_state = $2, sort_model = NULLIF($3, ''), sort_request_id = NULL,
+		       sort_error = NULL, sort_next_at = NULL, sorted_at = now(), last_write_at = now()
+		WHERE id = $1`, id, state, model)
 }
 
 // exec1 runs a statement that must change exactly one row.

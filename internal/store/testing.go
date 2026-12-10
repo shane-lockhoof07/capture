@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 )
@@ -19,4 +20,14 @@ func ResetForTests(ctx context.Context, s *Store) error {
 	}
 	_, err := s.db.ExecContext(ctx, `TRUNCATE captures, devices, users RESTART IDENTITY CASCADE`)
 	return err
+}
+
+// ExecForTests and QueryRowForTests reach the database directly, for tests
+// that need to bend time or read a column the API doesn't expose.
+func ExecForTests(ctx context.Context, s *Store, q string, args ...any) (sql.Result, error) {
+	return s.db.ExecContext(ctx, q, args...)
+}
+
+func QueryRowForTests(ctx context.Context, s *Store, q string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, q, args...)
 }

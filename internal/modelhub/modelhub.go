@@ -146,6 +146,16 @@ func (c *Client) Wait(ctx context.Context, id int64) (State, error) {
 	}
 }
 
+// Heartbeat tells model-hub how much work waits for a model (shown on its
+// screens). Best effort: callers give it a short timeout.
+func (c *Client) Heartbeat(ctx context.Context, waiting int, oldest *time.Time) error {
+	body := map[string]any{"waiting": waiting, "reruns": false}
+	if oldest != nil {
+		body["oldest_at"] = oldest.Format(time.RFC3339)
+	}
+	return c.do(ctx, http.MethodPut, "/api/heartbeat", body, nil)
+}
+
 // Cancel withdraws a queued request.
 func (c *Client) Cancel(ctx context.Context, id int64) error {
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf("/api/requests/%d", id), nil, nil)

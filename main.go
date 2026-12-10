@@ -9,7 +9,10 @@
 //	CAPTURE_INTAKE_ADDR    public listener: POST /api/capture only       (default :8081)
 //	TZ                     time zone for "captured at" lines (default: the system's)
 //	MODELHUB_URL           model-hub, for the model lane and `eval` (e.g. http://10.43.77.79:8080)
-//	MODELHUB_TOKEN         capture's app token there
+//	MODELHUB_TOKEN         capture's app token there; with MODELHUB_URL, turns on the model pass
+//	CAPTURE_FAST_MODEL     the fast lane's model                         (default qwen3.5:9b)
+//	CAPTURE_STRONG_MODEL   the strong lane's model, "+think" to think    (default qwen3.5:35b)
+//	CAPTURE_TODAY_PROJECT  the project for to-dos due today              (default Daily)
 package main
 
 import (
@@ -34,6 +37,7 @@ import (
 	"capture/internal/inbox"
 	"capture/internal/intake"
 	"capture/internal/modelhub"
+	"capture/internal/sortlane"
 	"capture/internal/store"
 	"capture/internal/vikunja"
 )
@@ -125,6 +129,25 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Vikunja: vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL")),
 		Keys:    keys,
 		Log:     log,
+	}
+	if os.Getenv("MODELHUB_URL") != "" && os.Getenv("MODELHUB_TOKEN") != "" {
+		cfg := sortlane.DefaultConfig()
+		cfg.FastModel = env("CAPTURE_FAST_MODEL", cfg.FastModel)
+		cfg.StrongModel = env("CAPTURE_STRONG_MODEL", cfg.StrongModel)
+		cfg.TodayProject = env("CAPTURE_TODAY_PROJECT", cfg.TodayProject)
+		sw := &sortlane.Worker{
+			Store:   st,
+			Hub:     modelhub.New(os.Getenv("MODELHUB_URL"), os.Getenv("MODELHUB_TOKEN")),
+			Vikunja: d.Vikunja.(*vikunja.Client),
+			Keys:    keys,
+			Log:     log,
+			Config:  cfg,
+		}
+		d.Inboxed = sw.Queue
+		go sw.Run(ctx, 15*time.Second)
+		log.Info("model pass on", "fast", cfg.FastModel, "strong", cfg.StrongModel)
+	} else {
+		log.Info("model pass off: MODELHUB_URL / MODELHUB_TOKEN not set; captures stay as said")
 	}
 	go d.RetryLoop(ctx, time.Minute)
 

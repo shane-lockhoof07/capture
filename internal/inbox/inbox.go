@@ -55,6 +55,8 @@ type Deliverer struct {
 	Keys    *crypto.Keyring
 	Log     *slog.Logger
 	Loc     *time.Location // for the "captured at" line
+	// Inboxed, if set, is called once a capture is in Vikunja (the model pass).
+	Inboxed func(ctx context.Context, captureID int64, text string)
 }
 
 // claimHold is how long a deliverer holds a capture: longer than a Vikunja
@@ -89,6 +91,11 @@ func (d *Deliverer) Deliver(ctx context.Context, captureID int64) error {
 		err = d.Store.MarkInboxed(mctx, c.ID, taskID)
 		cancel()
 		if err == nil {
+			if d.Inboxed != nil {
+				qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				d.Inboxed(qctx, c.ID, c.RawText)
+				cancel()
+			}
 			return nil
 		}
 		time.Sleep(time.Duration(i+1) * 500 * time.Millisecond)

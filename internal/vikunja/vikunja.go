@@ -60,6 +60,47 @@ func (c *Client) CreateTask(ctx context.Context, token string, projectID int64, 
 	return t, err
 }
 
+// CreateTaskFields adds a task with more than a title: due_date (RFC 3339),
+// priority, description (HTML).
+func (c *Client) CreateTaskFields(ctx context.Context, token string, projectID int64, fields map[string]any) (Task, error) {
+	var t Task
+	err := c.do(ctx, token, http.MethodPut, fmt.Sprintf("/api/v1/projects/%d/tasks", projectID), fields, &t)
+	return t, err
+}
+
+// ErrNotFound: no such task (deleted, or not visible to this token).
+var ErrNotFound = errors.New("vikunja: not found")
+
+// GetTask reads a task. Raw is the task exactly as Vikunja sent it: an update
+// sends the whole task back, because Vikunja resets fields an update leaves out.
+func (c *Client) GetTask(ctx context.Context, token string, id int64) (Task, map[string]any, error) {
+	var raw map[string]any
+	if err := c.do(ctx, token, http.MethodGet, fmt.Sprintf("/api/v1/tasks/%d", id), nil, &raw); err != nil {
+		return Task{}, nil, err
+	}
+	b, _ := json.Marshal(raw)
+	var t Task
+	if err := json.Unmarshal(b, &t); err != nil {
+		return Task{}, nil, fmt.Errorf("vikunja task %d: %w", id, err)
+	}
+	return t, raw, nil
+}
+
+// UpdateTask saves a whole task (as read by GetTask, then changed).
+func (c *Client) UpdateTask(ctx context.Context, token string, id int64, task map[string]any) (Task, error) {
+	var t Task
+	err := c.do(ctx, token, http.MethodPost, fmt.Sprintf("/api/v1/tasks/%d", id), task, &t)
+	return t, err
+}
+
+// Comment adds a comment (HTML) to a task.
+func (c *Client) Comment(ctx context.Context, token string, taskID int64, html string) error {
+	return c.do(ctx, token, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/comments", taskID), map[string]any{"comment": html}, nil)
+}
+
+// NoDate is how Vikunja writes "no due date".
+const NoDate = "0001-01-01T00:00:00Z"
+
 func (c *Client) do(ctx context.Context, token, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -87,6 +128,8 @@ func (c *Client) do(ctx context.Context, token, method, path string, in, out any
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return ErrUnauthorized
+	case resp.StatusCode == http.StatusNotFound:
+		return ErrNotFound
 	case resp.StatusCode >= 300:
 		return fmt.Errorf("vikunja %s %s: HTTP %d: %s", method, pathOnly(path), resp.StatusCode, snippet(raw))
 	}
