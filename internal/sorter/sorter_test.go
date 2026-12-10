@@ -53,7 +53,7 @@ func TestGuessesAreDropped(t *testing.T) {
 	res, _ = Parse(`{"tasks":[{"title":"Call mom","project":"Inbox","time_words":"tomorrow","due":"2026-12-10 17:00",
 		"priority_words":"urgent","priority":4,"subtasks":[]}],"confidence":0.9}`, in)
 	if task := res.Tasks[0]; task.Due == nil || task.Priority != 0 {
-		t.Fatalf("a made-up priority quote must not count; a date quote is enough: %+v", task)
+		t.Fatalf("quoted words not in the note must not count: %+v", task)
 	}
 	// Due today -> Daily; in Daily but due tomorrow -> back to the Inbox.
 	in.Text = "call mom at 3"
