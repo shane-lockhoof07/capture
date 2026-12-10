@@ -7,7 +7,6 @@
 //	CAPTURE_VIKUNJA_URL    Vikunja's base URL as this service reaches it (required for serve)
 //	CAPTURE_WEB_ADDR       private listener: health, later the UI       (default :8080)
 //	CAPTURE_INTAKE_ADDR    public listener: POST /api/capture only       (default :8081)
-//	CAPTURE_REPLY_WAIT     how long a capture request waits before answering (default 8s)
 //	TZ                     time zone for "captured at" lines (default: the system's)
 package main
 
@@ -110,14 +109,6 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 	if !keys.Configured() {
 		return crypto.ErrNoKey
 	}
-	wait := 8 * time.Second
-	if v := os.Getenv("CAPTURE_REPLY_WAIT"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("CAPTURE_REPLY_WAIT: %w", err)
-		}
-		wait = d
-	}
 	d := &inbox.Deliverer{
 		Store:   st,
 		Vikunja: vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL")),
@@ -129,7 +120,6 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 	in := &intake.Handler{
 		Store:   st,
 		Deliver: d.Deliver,
-		Wait:    wait,
 		// A person dictating: ten in a row, then one every two minutes.
 		PerDevice: intake.NewLimiter(10, 2*time.Minute),
 		// Everyone together: thirty in a row, then two a minute.

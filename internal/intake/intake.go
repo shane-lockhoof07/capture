@@ -2,8 +2,9 @@
 //
 // It is served on its own listener, which is all that is published to the
 // internet (Tailscale Funnel), so it does as little as possible: check the
-// device token, store the text, try to put it in the Vikunja Inbox for a few
-// seconds, answer. Replies are short sentences meant to be read aloud by
+// device token, store the text, answer. Everything after that (the Vikunja
+// Inbox, the models) happens in the background, so the phone never waits on
+// Vikunja or a GPU. Replies are short sentences meant to be read aloud by
 // Siri, and never carry error details.
 package intake
 
@@ -38,9 +39,9 @@ type Store interface {
 type Handler struct {
 	Store   Store
 	Deliver func(ctx context.Context, captureID int64) error
-	// How long a request waits for the Inbox (and later the fast model)
-	// before answering "saved" anyway.
-	Wait      time.Duration
+	// Async runs the post-reply work; nil means a goroutine. If it's lost
+	// (the pod stops), the retry loop picks the capture up from the database.
+	Async     func(func())
 	PerDevice *Limiter // per device
 	Global    *Limiter // all devices together (key 0)
 	Log       *slog.Logger
@@ -92,7 +93,7 @@ func (h *Handler) capture(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		write(w, http.StatusBadRequest, reply{Message: "That capture couldn't be read."})
+		h.bad(w, dev.ID, "unreadable JSON", "That capture couldn't be read.")
 		return
 	}
 	text := strings.TrimSpace(in.Text)
@@ -102,13 +103,13 @@ func (h *Handler) capture(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case text == "":
-		write(w, http.StatusBadRequest, reply{Message: "I didn't get any text."})
+		h.bad(w, dev.ID, "empty text", "I didn't get any text.")
 		return
 	case !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxTextRunes:
-		write(w, http.StatusBadRequest, reply{Message: "That's too long for one capture."})
+		h.bad(w, dev.ID, "text too long", "That's too long for one capture.")
 		return
 	case !Routes[route]:
-		write(w, http.StatusBadRequest, reply{Message: "Unknown route."})
+		h.bad(w, dev.ID, "unknown route", "Unknown route.")
 		return
 	}
 
@@ -124,17 +125,34 @@ func (h *Handler) capture(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Log.Info("capture received", "capture", id, "device", dev.ID, "route", route, "chars", len(text))
 
-	// The capture is safe in the database from here on. Try the Inbox, but
-	// don't keep the phone waiting longer than Wait: the retry loop finishes
-	// what this doesn't.
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.Wait)
-	defer cancel()
-	if err := h.Deliver(dctx, id); err != nil {
-		h.Log.Warn("inbox delivery deferred", "capture", id, "err", err)
-		write(w, http.StatusAccepted, reply{Message: "Saved. It will reach your Inbox shortly.", CaptureID: id})
+	// The capture is safe in the database: that's the success the phone
+	// hears about. The Inbox comes next, off the request.
+	write(w, http.StatusOK, reply{Message: "Got it.", CaptureID: id})
+	h.async(func() {
+		dctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+		defer cancel()
+		if err := h.Deliver(dctx, id); err != nil {
+			h.Log.Warn("inbox delivery deferred to the retry loop", "capture", id, "err", err)
+		}
+	})
+}
+
+// deliverTimeout bounds the background delivery; slower than this and the
+// retry loop takes over.
+const deliverTimeout = 30 * time.Second
+
+func (h *Handler) async(f func()) {
+	if h.Async != nil {
+		h.Async(f)
 		return
 	}
-	write(w, http.StatusOK, reply{Message: "Saved to your Inbox.", CaptureID: id})
+	go f()
+}
+
+// bad answers 400 and logs why, never the text itself.
+func (h *Handler) bad(w http.ResponseWriter, device int64, why, msg string) {
+	h.Log.Warn("capture rejected", "device", device, "reason", why)
+	write(w, http.StatusBadRequest, reply{Message: msg})
 }
 
 func (h *Handler) deny(w http.ResponseWriter, r *http.Request, why string) {

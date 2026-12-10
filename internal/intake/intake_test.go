@@ -48,7 +48,7 @@ func newHandler(t *testing.T, deliver func(context.Context, int64) error) (*Hand
 		deliver = func(context.Context, int64) error { return nil }
 	}
 	h := &Handler{
-		Store: fs, Deliver: deliver, Wait: 200 * time.Millisecond,
+		Store: fs, Deliver: deliver, Async: func(f func()) { f() },
 		PerDevice: NewLimiter(10, time.Minute), Global: NewLimiter(100, time.Second),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -70,7 +70,7 @@ func post(h *Handler, path, token, body string) (*httptest.ResponseRecorder, rep
 func TestCaptureSavedToInbox(t *testing.T) {
 	h, fs, tok := newHandler(t, nil)
 	w, rep := post(h, "/api/capture", tok, `{"text":"  buy milk  ","route":"Siri"}`)
-	if w.Code != http.StatusOK || rep.Message != "Saved to your Inbox." || rep.CaptureID != 1 {
+	if w.Code != http.StatusOK || rep.Message != "Got it." || rep.CaptureID != 1 {
 		t.Fatalf("got %d %+v", w.Code, rep)
 	}
 	if fs.captures[0] != "buy milk" || fs.routes[0] != "siri" {
@@ -89,23 +89,37 @@ func TestDefaultRouteIsAPI(t *testing.T) {
 	}
 }
 
-func TestDeliveryFailureStillSaves(t *testing.T) {
-	h, fs, tok := newHandler(t, func(context.Context, int64) error { return errors.New("vikunja down") })
+func TestDeliveryFailureStillSucceeds(t *testing.T) {
+	var delivered int64
+	h, fs, tok := newHandler(t, func(_ context.Context, id int64) error {
+		delivered = id
+		return errors.New("vikunja down")
+	})
 	w, rep := post(h, "/api/capture", tok, `{"text":"call mom"}`)
-	if w.Code != http.StatusAccepted || !strings.HasPrefix(rep.Message, "Saved.") || len(fs.captures) != 1 {
-		t.Fatalf("got %d %+v", w.Code, rep)
+	if w.Code != http.StatusOK || rep.Message != "Got it." || len(fs.captures) != 1 || delivered != 1 {
+		t.Fatalf("got %d %+v, delivered %d", w.Code, rep, delivered)
 	}
 }
 
-func TestSlowDeliveryAnswersWithinWait(t *testing.T) {
-	h, _, tok := newHandler(t, func(ctx context.Context, _ int64) error {
-		<-ctx.Done()
-		return ctx.Err()
+func TestReplyDoesNotWaitForDelivery(t *testing.T) {
+	release := make(chan struct{})
+	done := make(chan struct{})
+	h, _, tok := newHandler(t, func(context.Context, int64) error {
+		<-release // Vikunja hangs
+		close(done)
+		return nil
 	})
+	h.Async = nil // real goroutine
 	start := time.Now()
 	w, _ := post(h, "/api/capture", tok, `{"text":"slow"}`)
-	if w.Code != http.StatusAccepted || time.Since(start) > 2*time.Second {
+	if w.Code != http.StatusOK || time.Since(start) > time.Second {
 		t.Fatalf("got %d after %v", w.Code, time.Since(start))
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background delivery never ran")
 	}
 }
 
