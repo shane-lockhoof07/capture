@@ -78,7 +78,7 @@ Due date (local time, "YYYY-MM-DD HH:MM", or "" for none)
 - "in N minutes/hours": exactly that long after now.
 - A weekday name means the next one after today; said on that same weekday, it means a week later.
 - If the note corrects itself ("Thursday, no actually Friday"), use the correction.
-- Use the calendar below; do not compute dates yourself. Its notes say which day "this weekend", "end of the week" and "next week" mean.
+- Use the calendar below; do not compute dates yourself. Its notes say which day "this weekend", "end of the week", "next week" and each weekday name mean.
 - time_words: copy the exact words from the note that say when (e.g. "tomorrow morning"). If the note says nothing about when, time_words is "" and due is "".
 
 Priority (0-5)
@@ -136,6 +136,12 @@ func calendar(now time.Time) string {
 		}
 		if d.AddDate(0, 0, 1).Day() == 1 {
 			notes = append(notes, `"end of the month"`)
+		}
+		// A weekday name is the next one after today, so said on that same
+		// weekday it is a week away. Models got this wrong when left to the
+		// rule alone, so the calendar spells it out.
+		if i >= 1 && i <= 7 {
+			notes = append(notes, `"`+d.Weekday().String()+`"`)
 		}
 		line := d.Format("Mon 2006-01-02")
 		if len(notes) > 0 {

@@ -18,7 +18,7 @@ func TestRequest(t *testing.T) {
 	b, _ := json.Marshal(Request(input(), "qwen3.5:9b"))
 	s := string(b)
 	for _, want := range []string{`"model":"qwen3.5:9b"`, `"think":false`, `"enum":["Inbox","Daily"]`,
-		`Now: Wednesday 2026-12-09 10:15`, `Thu 2026-12-10 (tomorrow)`, `"temperature":0`} {
+		`Now: Wednesday 2026-12-09 10:15`, `Thu 2026-12-10 (tomorrow; \"Thursday\")`, `"temperature":0`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("request lacks %s", want)
 		}
@@ -28,9 +28,13 @@ func TestRequest(t *testing.T) {
 func TestCalendarNotes(t *testing.T) {
 	cal := calendar(time.Date(2026, 12, 9, 10, 15, 0, 0, denver)) // a Wednesday
 	for _, want := range []string{
-		`Fri 2026-12-11 ("end of the week", "this week")`,
-		`Sat 2026-12-12 ("this weekend")`,
-		`Mon 2026-12-14 ("next week")`,
+		`Wed 2026-12-09 (today)`,
+		`Thu 2026-12-10 (tomorrow; "Thursday")`,
+		`Fri 2026-12-11 ("end of the week", "this week"; "Friday")`,
+		`Sat 2026-12-12 ("this weekend"; "Saturday")`,
+		`Mon 2026-12-14 ("next week"; "Monday")`,
+		`Wed 2026-12-16 ("Wednesday")`, // said on a Wednesday: next week's
+		`Thu 2026-12-17` + "\n",
 		`Thu 2026-12-31 ("end of the month")`,
 	} {
 		if !strings.Contains(cal, want) {
