@@ -6,13 +6,16 @@
 // Two lanes, both through model-hub's GPU queue:
 //   - fast: a small model, queued at once at interactive priority; the task
 //     is tidy a few seconds after it was said (when the PC is awake).
-//   - strong: a large model, which model-hub runs at night. A capture goes
-//     here straight away when it is long or starts with "think about",
-//     "plan", "break down"; and after the fast lane when the fast model
-//     wasn't sure of its answer.
+//   - strong: a large model, which model-hub runs at night (23:00-06:00).
+//     A capture goes here straight away when it is long or starts with
+//     "think about", "plan", "break down". Every capture the fast lane
+//     sorted comes here too, as the nightly check: the large model sorts it
+//     again and corrects the task if it disagrees.
 //
 // Nothing a person changed is overwritten: if the task was edited after this
-// service last wrote it, the model's suggestion is added as a comment instead.
+// service last wrote it, the model's suggestion is added as a comment instead
+// (and only when it differs from the task as it now is). A task that is done
+// or deleted is left alone.
 package sortlane
 
 import (
@@ -61,6 +64,9 @@ type Config struct {
 	TodayProject string
 	// FastWait: how long one pass waits on a fast request before moving on.
 	FastWait time.Duration
+	// NightlyCheck: every fast-sorted capture is also queued for the strong
+	// model, which model-hub runs at night. Off: only unsure answers are.
+	NightlyCheck bool
 }
 
 func DefaultConfig() Config {
@@ -72,6 +78,7 @@ func DefaultConfig() Config {
 		MinConfidence: 0.6,
 		TodayProject:  "Daily",
 		FastWait:      60 * time.Second,
+		NightlyCheck:  true,
 	}
 }
 
@@ -293,9 +300,18 @@ func (w *Worker) one(ctx context.Context, c store.Sorting) error {
 	}
 	w.Log.Info("capture sorted", "capture", c.ID, "lane", c.Lane, "model", model,
 		"tasks", len(res.Tasks), "confidence", res.Confidence, "took", st.Took().Round(100*time.Millisecond))
-	if c.Lane == "fast" && res.Confidence < w.Config.MinConfidence {
-		if err := w.Store.QueueSort(ctx, c.ID, "strong", "unsure"); err != nil {
-			w.Log.Error("queueing an unsure capture for the strong model", "capture", c.ID, "err", err)
+	if c.Lane == "fast" {
+		why := ""
+		switch {
+		case res.Confidence < w.Config.MinConfidence:
+			why = "unsure"
+		case w.Config.NightlyCheck:
+			why = "nightly check"
+		}
+		if why != "" {
+			if err := w.Store.QueueSort(ctx, c.ID, "strong", why); err != nil {
+				w.Log.Error("queueing a capture for the strong model", "capture", c.ID, "why", why, "err", err)
+			}
 		}
 	}
 	return nil
@@ -394,6 +410,9 @@ func (w *Worker) loc() *time.Location {
 	return time.Local
 }
 
+// sortedMark is in the description of every task this service has sorted.
+const sortedMark = "Sorted by "
+
 // editSlack allows for clocks a little apart between Vikunja and this service.
 const editSlack = 2 * time.Second
 
@@ -434,7 +453,14 @@ func (w *Worker) apply(ctx context.Context, token string, c store.Sorting, in so
 		if cur.Done {
 			continue
 		}
-		if cur.Updated.After(c.LastWriteAt.Add(editSlack)) {
+		edited := cur.Updated.After(c.LastWriteAt.Add(editSlack))
+		if Same(cur, fields, t.Subtasks) && (edited || strings.Contains(cur.Description, sortedMark)) {
+			// The model agrees with the task as it is (already sorted, or
+			// made so by hand): nothing to write. A task never sorted still
+			// gets its first write, for the description.
+			continue
+		}
+		if edited {
 			// Someone changed it since we last wrote it: suggest, don't overwrite.
 			if err := w.Vikunja.Comment(ctx, token, taskID, Suggestion(t, model, w.loc())); err != nil {
 				return err
@@ -456,6 +482,40 @@ func (w *Worker) apply(ctx context.Context, token string, c store.Sorting, in so
 		w.Log.Info("task edited by hand; model's answer added as a comment", "capture", c.ID, "tasks", strings.Join(suggestions, ","))
 	}
 	return w.Store.FinishSort(ctx, c.ID, lane, model)
+}
+
+var checkItem = regexp.MustCompile(`<li[^>]*data-type="taskItem"[^>]*>\s*<p>(.*?)</p>`)
+
+// Same reports whether the task already says what the model decided: title,
+// project, due date (to the minute), priority and the checklist. The
+// description's other text (the quote, the "Sorted by" line) doesn't count.
+func Same(cur vikunja.Task, fields map[string]any, subtasks []string) bool {
+	if cur.Title != fields["title"] || cur.ProjectID != fields["project_id"] || cur.Priority != fields["priority"] {
+		return false
+	}
+	due := ""
+	if !cur.DueDate.IsZero() && cur.DueDate.Year() > 1 {
+		due = cur.DueDate.UTC().Truncate(time.Minute).Format(time.RFC3339)
+	}
+	want := ""
+	if d := fields["due_date"].(string); d != vikunja.NoDate {
+		if t, err := time.Parse(time.RFC3339, d); err == nil {
+			want = t.UTC().Truncate(time.Minute).Format(time.RFC3339)
+		}
+	}
+	if due != want {
+		return false
+	}
+	items := checkItem.FindAllStringSubmatch(cur.Description, -1)
+	if len(items) != len(subtasks) {
+		return false
+	}
+	for i, m := range items {
+		if html.UnescapeString(tags.ReplaceAllString(m[1], "")) != subtasks[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // fields is what the model decides about one task, in Vikunja's terms.
@@ -494,7 +554,7 @@ func Description(t sorter.Task, raw, route string, at time.Time, model string, i
 	if n > 1 {
 		part = fmt.Sprintf(" Part %d of %d from this capture.", i+1, n)
 	}
-	fmt.Fprintf(&b, "<p><em>Captured via %s, %s. Sorted by %s.%s</em></p>",
+	fmt.Fprintf(&b, "<p><em>Captured via %s, %s. "+sortedMark+"%s.%s</em></p>",
 		html.EscapeString(route), at.Format("Mon Jan 2, 3:04 PM"), html.EscapeString(model), part)
 	return b.String()
 }

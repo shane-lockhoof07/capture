@@ -13,6 +13,7 @@
 //	CAPTURE_FAST_MODEL     the fast lane's model                         (default qwen3.5:9b)
 //	CAPTURE_STRONG_MODEL   the strong lane's model, "+think" to think    (default qwen3.5:35b)
 //	CAPTURE_TODAY_PROJECT  the project for to-dos due today              (default Daily)
+//	CAPTURE_NIGHTLY_CHECK  "off": the strong model only gets unsure captures (default on)
 //	CAPTURE_COUNTDOWN_PROJECT  the project whose tasks are countdowns    (default Countdowns)
 //	CAPTURE_NTFY_URL       ntfy server for the daily notification        (default https://ntfy.sh)
 //	CAPTURE_DIGEST_AT      when the daily notification goes out, HH:MM   (default 07:00)
@@ -152,6 +153,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		cfg.FastModel = env("CAPTURE_FAST_MODEL", cfg.FastModel)
 		cfg.StrongModel = env("CAPTURE_STRONG_MODEL", cfg.StrongModel)
 		cfg.TodayProject = env("CAPTURE_TODAY_PROJECT", cfg.TodayProject)
+		cfg.NightlyCheck = env("CAPTURE_NIGHTLY_CHECK", "on") != "off"
 		sw := &sortlane.Worker{
 			Store:   st,
 			Hub:     modelhub.New(os.Getenv("MODELHUB_URL"), os.Getenv("MODELHUB_TOKEN")),
@@ -162,7 +164,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		}
 		d.Inboxed = sw.Queue
 		go sw.Run(ctx, 15*time.Second)
-		log.Info("model pass on", "fast", cfg.FastModel, "strong", cfg.StrongModel)
+		log.Info("model pass on", "fast", cfg.FastModel, "strong", cfg.StrongModel, "nightly_check", cfg.NightlyCheck)
 	} else {
 		log.Info("model pass off: MODELHUB_URL / MODELHUB_TOKEN not set; captures stay as said")
 	}

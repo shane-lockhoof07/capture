@@ -268,8 +268,91 @@ func TestFastLaneRewritesTheTask(t *testing.T) {
 	if !strings.Contains(sys, "- Inbox:") || !strings.Contains(sys, "- Garden: Plants & the yard") || strings.Contains(sys, "Old") || strings.Contains(sys, "Saved filter") {
 		t.Fatalf("projects in prompt:\n%s", sys)
 	}
-	if st, _ := r.sortState(t, 1); st != "done" {
-		t.Fatal("capture still pending")
+	// Sorted now, and queued for the strong model's nightly check.
+	if st, lane := r.sortState(t, 1); st != "pending" || lane != "strong" {
+		t.Fatalf("after the fast lane: %s %s", st, lane)
+	}
+	var why string
+	if err := store.QueryRowForTests(ctx, r.d.Store, `SELECT sort_why FROM captures WHERE id = 1`).Scan(&why); err != nil || why != "nightly check" {
+		t.Fatalf("why %q %v", why, err)
+	}
+}
+
+func TestNightlyCheckOff(t *testing.T) {
+	r := setup(t)
+	r.w.Config.NightlyCheck = false
+	r.hub.replies = []string{reply(0.9, map[string]any{"title": "Buy milk", "project": "Inbox"})}
+	id, _ := r.capture(t, "buy milk")
+	r.w.Step(context.Background())
+	if st, _ := r.sortState(t, id); st != "done" {
+		t.Fatal("queued for the strong model with the nightly check off")
+	}
+}
+
+// The nightly check corrects a task the person hasn't touched, and changes
+// nothing (no write, no comment) where it agrees with the task as it is now,
+// even if the person edited it.
+func TestNightlyCheck(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	fast := reply(0.9, map[string]any{"title": "Call the plumber", "project": "Inbox"})
+	r.hub.replies = []string{fast, fast}
+	_, task := r.capture(t, "call the plumber")
+	r.w.Step(ctx) // fast
+	before := r.fv.task(task)["updated"]
+	time.Sleep(1100 * time.Millisecond)
+	r.w.Step(ctx) // strong, same answer
+	if got := r.fv.task(task); got["updated"] != before || !strings.Contains(got["description"].(string), "Sorted by qwen3.5:9b") {
+		t.Fatalf("an agreeing check rewrote the task: %v", got)
+	}
+
+	// Another capture: the strong model disagrees and the task is untouched.
+	r.hub.replies = append(r.hub.replies,
+		reply(0.9, map[string]any{"title": "Rake the leaves", "project": "Inbox"}),
+		reply(0.9, map[string]any{"title": "Rake the leaves", "project": "Garden", "time_words": "saturday", "due": "2030-01-05 17:00"}))
+	_, task2 := r.capture(t, "rake the leaves saturday")
+	r.w.Step(ctx)
+	r.w.Step(ctx)
+	got := r.fv.task(task2)
+	if got["project_id"].(float64) != 7 || got["due_date"] != "2030-01-06T00:00:00Z" || !strings.Contains(got["description"].(string), "Sorted by qwen3.5:35b") {
+		t.Fatalf("the check didn't correct the task: %v", got)
+	}
+
+	// A third: the person edits it to what the strong model will say: no comment.
+	r.hub.replies = append(r.hub.replies,
+		reply(0.9, map[string]any{"title": "Email Sam", "project": "Inbox"}),
+		reply(0.9, map[string]any{"title": "Email Sam about the trip", "project": "Inbox"}))
+	_, task3 := r.capture(t, "email sam about the trip")
+	r.w.Step(ctx)
+	time.Sleep(3 * time.Second)
+	r.fv.mu.Lock()
+	r.fv.tasks[task3]["title"] = "Email Sam about the trip"
+	r.fv.tasks[task3]["updated"] = time.Now().UTC().Format(time.RFC3339)
+	r.fv.mu.Unlock()
+	r.w.Step(ctx)
+	if n := r.fv.notes[task3]; len(n) != 0 {
+		t.Fatalf("commented though the task already agrees: %v", n)
+	}
+}
+
+func TestSame(t *testing.T) {
+	due, _ := time.Parse(time.RFC3339, "2030-01-03T00:00:30Z")
+	cur := vikunja.Task{Title: "Plan the party", ProjectID: 5, Priority: 2, DueDate: due,
+		Description: `<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><p>Guests &amp; food</p></li></ul><blockquote><p>x</p></blockquote>`}
+	f := map[string]any{"title": "Plan the party", "project_id": int64(5), "priority": 2, "due_date": "2030-01-03T00:00:00Z"}
+	if !Same(cur, f, []string{"Guests & food"}) {
+		t.Fatal("same task not seen as same")
+	}
+	if Same(cur, f, []string{"Guests & food", "Music"}) || Same(cur, f, nil) {
+		t.Fatal("different checklist seen as same")
+	}
+	f["due_date"] = vikunja.NoDate
+	if Same(cur, f, []string{"Guests & food"}) {
+		t.Fatal("removed due date seen as same")
+	}
+	cur.DueDate = time.Time{}
+	if !Same(cur, f, []string{"Guests & food"}) {
+		t.Fatal("no due date on both not seen as same")
 	}
 }
 

@@ -8,8 +8,9 @@ sorted by a language model running on your own computer.
                      →  Vikunja: "Call the dentist about the cleaning", project Health, due Monday
 ```
 
-> **Status: early.** Captures reach the Vikunja Inbox and a fast model sorts
-> them. The overnight pass is next (see [Roadmap](#roadmap)).
+> **Status: early.** Captures reach the Vikunja Inbox, a fast model sorts
+> them within seconds, and a large model checks them overnight (see
+> [Roadmap](#roadmap)).
 
 ## How it works
 
@@ -22,15 +23,20 @@ sorted by a language model running on your own computer.
    date, priority, and subtasks as a checklist. A capture holding several
    unrelated things becomes several tasks. The model calls go through
    [model-hub](https://github.com/shane-lockhoof07/model-hub)'s GPU queue.
-4. *(Coming)* Overnight, a large model goes over the day's captures again.
+4. Overnight (model-hub runs large models 23:00-06:00), a large model sorts
+   each of the day's captures again and corrects the task where it
+   disagrees. Where it agrees, the task isn't touched
+   (`CAPTURE_NIGHTLY_CHECK=off` turns this off).
 
 The model picks projects by their **Vikunja descriptions**: write a line or
 two in each project's description saying what belongs there (and what
 doesn't). A project called "Daily" (`CAPTURE_TODAY_PROJECT`) collects small
 to-dos due today.
 
-Nothing you changed is overwritten: if you edit a task before the model
-finishes, its suggestion is added as a comment instead.
+Nothing you changed is overwritten: if you edit a task before a model
+finishes, its suggestion is added as a comment instead, and only if it
+differs from what you made it. Tasks you've completed or deleted are left
+alone.
 
 The input form decides which model goes first: a quick dictation gets the
 fast model now and the large one overnight; a long brain dump (over 120
@@ -128,7 +134,7 @@ run against a database whose name doesn't contain `test` (or is `ci`).
 - [x] Evaluation set and harness to choose the models by measurement (`capture eval`)
 - [x] Fast pass (local model via model-hub's queue), escalation rules
 - [x] iPhone widgets (today and overdue, countdowns) and a daily ntfy notification
-- [ ] Overnight pass with the large model; edits made by people are respected
+- [x] Overnight pass with the large model; edits made by people are respected
 - [ ] Web form for long text ("think hard"), status and settings page
 - [ ] Wake-on-LAN for the model machine; a desk-display card to start a missed night's run
 
