@@ -51,14 +51,17 @@ type User struct {
 	Active         bool
 	TokenSealed    string // "" = no Vikunja token yet
 	InboxProjectID int64  // 0 = the person's Vikunja default project
+	NtfySealed     string // "" = no daily notification
+	DigestSentOn   string // YYYY-MM-DD, "" = never
 }
 
 const userCols = `id, username, display_name, is_admin, active,
-	COALESCE(vikunja_token_sealed, ''), COALESCE(inbox_project_id, 0)`
+	COALESCE(vikunja_token_sealed, ''), COALESCE(inbox_project_id, 0),
+	COALESCE(ntfy_topic_sealed, ''), COALESCE(to_char(digest_sent_on, 'YYYY-MM-DD'), '')`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Active, &u.TokenSealed, &u.InboxProjectID)
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Active, &u.TokenSealed, &u.InboxProjectID, &u.NtfySealed, &u.DigestSentOn)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -111,23 +114,40 @@ func (s *Store) SetInboxProject(ctx context.Context, userID, projectID int64) er
 	return s.exec1(ctx, `UPDATE users SET inbox_project_id = $2 WHERE id = $1`, userID, v)
 }
 
+// SetNtfyTopic saves the sealed ntfy topic; "" turns the notification off.
+func (s *Store) SetNtfyTopic(ctx context.Context, userID int64, sealed string) error {
+	return s.exec1(ctx, `UPDATE users SET ntfy_topic_sealed = NULLIF($2, '') WHERE id = $1`, userID, sealed)
+}
+
+// MarkDigestSent records the day's notification as sent.
+func (s *Store) MarkDigestSent(ctx context.Context, userID int64, day string) error {
+	return s.exec1(ctx, `UPDATE users SET digest_sent_on = $2::date WHERE id = $1`, userID, day)
+}
+
 // ---- devices
+
+// Scopes a device token can have.
+const (
+	ScopeCapture = "capture" // may post captures
+	ScopeWidget  = "widget"  // may read the agenda
+)
 
 type Device struct {
 	ID         int64
 	UserID     int64
 	Name       string
+	Scope      string
 	Hint       string
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 	RevokedAt  *time.Time
 }
 
-func (s *Store) CreateDevice(ctx context.Context, userID int64, name string, hash []byte, hint string) (int64, error) {
+func (s *Store) CreateDevice(ctx context.Context, userID int64, name, scope string, hash []byte, hint string) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO devices (user_id, name, token_hash, token_hint) VALUES ($1, $2, $3, $4) RETURNING id`,
-		userID, name, hash, hint).Scan(&id)
+		`INSERT INTO devices (user_id, name, scope, token_hash, token_hint) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		userID, name, scope, hash, hint).Scan(&id)
 	return id, err
 }
 
@@ -135,10 +155,10 @@ func (s *Store) CreateDevice(ctx context.Context, userID int64, name string, has
 func (s *Store) DeviceByTokenHash(ctx context.Context, hash []byte) (Device, error) {
 	var d Device
 	err := s.db.QueryRowContext(ctx, `
-		SELECT d.id, d.user_id, d.name, d.token_hint, d.created_at
+		SELECT d.id, d.user_id, d.name, d.scope, d.token_hint, d.created_at
 		FROM devices d JOIN users u ON u.id = d.user_id
 		WHERE d.token_hash = $1 AND d.revoked_at IS NULL AND u.active`, hash).
-		Scan(&d.ID, &d.UserID, &d.Name, &d.Hint, &d.CreatedAt)
+		Scan(&d.ID, &d.UserID, &d.Name, &d.Scope, &d.Hint, &d.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -152,7 +172,7 @@ func (s *Store) TouchDevice(ctx context.Context, id int64) error {
 
 func (s *Store) Devices(ctx context.Context, userID int64) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, name, token_hint, created_at, last_used_at, revoked_at
+		SELECT id, user_id, name, scope, token_hint, created_at, last_used_at, revoked_at
 		FROM devices WHERE user_id = $1 ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
@@ -161,7 +181,7 @@ func (s *Store) Devices(ctx context.Context, userID int64) ([]Device, error) {
 	var out []Device
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Hint, &d.CreatedAt, &d.LastUsedAt, &d.RevokedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Scope, &d.Hint, &d.CreatedAt, &d.LastUsedAt, &d.RevokedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

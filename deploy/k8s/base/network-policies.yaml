@@ -59,6 +59,14 @@ spec:
             matchLabels: { app: vikunja }
       ports:
         - { protocol: TCP, port: 3456 }
+    # The daily notification goes to ntfy.sh: HTTPS to the internet, nothing
+    # on the home network or the cluster. Drop this rule if you don't use it.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

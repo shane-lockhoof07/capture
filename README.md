@@ -42,7 +42,7 @@ model wasn't sure about.
 
 | Listener | Port | Serves | Expose |
 |---|---|---|---|
-| intake | 8081 | `POST /api/capture` only | to the internet (e.g. Tailscale Funnel), so the phone needs no VPN |
+| intake | 8081 | `POST /api/capture` (capture tokens), `GET /api/agenda` (widget tokens) | to the internet (e.g. Tailscale Funnel), so the phone needs no VPN |
 | web | 8080 | health; later the status page and settings | LAN / VPN only |
 
 See [SECURITY.md](SECURITY.md).
@@ -84,6 +84,33 @@ In the Shortcuts app, a new shortcut named **Capture**:
 
 "Hey Siri, Capture" now runs it.
 
+### On the iPhone: widgets, a typed "Add Task", a daily notification
+
+**Widgets** ([phone/capture-widgets.js](phone/capture-widgets.js), for the
+free [Scriptable](https://scriptable.app) app): a task widget (everything due
+today or overdue, across all projects, with a **+** that opens "Add Task")
+and a countdown widget (the tasks of your **Countdowns** project, each an
+event on its due date, shown as "2W 3D").
+
+1. Make a widget token, which can only read: `capture device-add <you> iphone-widget --widget`.
+2. In Scriptable, a new script with the file's contents; run it once and
+   enter your intake address and the token (they go into the iPhone Keychain).
+3. Add Scriptable widgets to the home screen, choose the script, and set the
+   Parameter to `tasks` (medium or large) or `countdowns`.
+
+**Add Task** (what the + opens), a shortcut named exactly that:
+
+1. **Ask for Input**: Text, prompt "New task"
+2. **Get Contents of URL**: as in the Siri Shortcut, with `text` = *Provided Input*, `route` = `widget`
+3. **Show Notification**: *Contents of URL*
+
+Typed tasks are sorted by the model like spoken ones.
+
+**Daily notification** at 07:00 (`CAPTURE_DIGEST_AT`) through
+[ntfy](https://ntfy.sh): "3 due today · 1 overdue", only counts, nothing on a
+day with neither. `capture ntfy-topic <you>` makes a random topic and shows it
+once; subscribe to it in the ntfy app. `capture ntfy-test <you>` sends one now.
+
 ## Develop
 
 ```sh
@@ -100,6 +127,7 @@ run against a database whose name doesn't contain `test` (or is `ci`).
 - [x] Intake, device tokens, raw capture into the Vikunja Inbox, retries
 - [x] Evaluation set and harness to choose the models by measurement (`capture eval`)
 - [x] Fast pass (local model via model-hub's queue), escalation rules
+- [x] iPhone widgets (today and overdue, countdowns) and a daily ntfy notification
 - [ ] Overnight pass with the large model; edits made by people are respected
 - [ ] Web form for long text ("think hard"), status and settings page
 - [ ] Wake-on-LAN for the model machine; a desk-display card to start a missed night's run

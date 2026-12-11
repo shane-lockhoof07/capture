@@ -43,7 +43,7 @@ func (f *fakeStore) InsertCapture(_ context.Context, _ int64, _ *int64, route, t
 func newHandler(t *testing.T, deliver func(context.Context, int64) error) (*Handler, *fakeStore, string) {
 	t.Helper()
 	tok, hash, _ := NewToken()
-	fs := &fakeStore{devices: map[string]store.Device{string(hash): {ID: 7, UserID: 3, Name: "iphone"}}}
+	fs := &fakeStore{devices: map[string]store.Device{string(hash): {ID: 7, UserID: 3, Name: "iphone", Scope: store.ScopeCapture}}}
 	if deliver == nil {
 		deliver = func(context.Context, int64) error { return nil }
 	}
@@ -227,5 +227,69 @@ func TestTokens(t *testing.T) {
 		if wellFormed(bad) {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// ---- the widget endpoint and token scopes
+
+func widgetHandler(t *testing.T) (*Handler, string, string) {
+	t.Helper()
+	h, fs, capTok := newHandler(t, nil)
+	wTok, wHash, _ := NewToken()
+	fs.devices[string(wHash)] = store.Device{ID: 8, UserID: 3, Name: "widget", Scope: store.ScopeWidget}
+	h.Widgets = NewLimiter(5, time.Minute)
+	h.Agenda = func(_ context.Context, uid int64) (any, error) {
+		return map[string]any{"user": uid, "due_today": 2}, nil
+	}
+	return h, capTok, wTok
+}
+
+func get(h *Handler, path, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.Mux().ServeHTTP(w, r)
+	return w
+}
+
+func TestWidgetTokenReadsAgenda(t *testing.T) {
+	h, _, wTok := widgetHandler(t)
+	w := get(h, "/api/agenda", wTok)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"user":3`) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestScopesDontMix(t *testing.T) {
+	h, capTok, wTok := widgetHandler(t)
+	if w := get(h, "/api/agenda", capTok); w.Code != 401 {
+		t.Fatalf("capture token read the agenda: %d", w.Code)
+	}
+	if w, _ := post(h, "/api/capture", wTok, `{"text":"x"}`); w.Code != 401 {
+		t.Fatalf("widget token captured: %d", w.Code)
+	}
+	if w := get(h, "/api/agenda", ""); w.Code != 401 {
+		t.Fatalf("no token: %d", w.Code)
+	}
+}
+
+func TestWidgetIsRateLimited(t *testing.T) {
+	h, _, wTok := widgetHandler(t)
+	codes := ""
+	for i := 0; i < 6; i++ {
+		codes += string(rune('0' + get(h, "/api/agenda", wTok).Code/100))
+	}
+	if codes != "222224" {
+		t.Fatalf("status classes %s", codes)
+	}
+}
+
+func TestNoAgendaWithoutTheFeature(t *testing.T) {
+	h, _, wTok := widgetHandler(t)
+	h.Agenda = nil
+	if w := get(h, "/api/agenda", wTok); w.Code != 404 && w.Code != 405 {
+		t.Fatalf("%d", w.Code)
 	}
 }

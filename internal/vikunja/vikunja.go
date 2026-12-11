@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,6 +38,8 @@ type Task struct {
 	Description string    `json:"description"`
 	ProjectID   int64     `json:"project_id"`
 	Done        bool      `json:"done"`
+	DueDate     time.Time `json:"due_date"` // zero (year 1) = none
+	Priority    int       `json:"priority"`
 	Updated     time.Time `json:"updated"`
 }
 
@@ -96,6 +100,29 @@ func (c *Client) UpdateTask(ctx context.Context, token string, id int64, task ma
 // Comment adds a comment (HTML) to a task.
 func (c *Client) Comment(ctx context.Context, token string, taskID int64, html string) error {
 	return c.do(ctx, token, http.MethodPut, fmt.Sprintf("/api/v1/tasks/%d/comments", taskID), map[string]any{"comment": html}, nil)
+}
+
+// Tasks lists tasks across all projects matching a Vikunja filter query
+// (https://vikunja.io/docs/filters), dates read in time zone tz, sorted by
+// due date. It reads at most `max` tasks.
+func (c *Client) Tasks(ctx context.Context, token, filter, tz string, max int) ([]Task, error) {
+	var all []Task
+	for page := 1; len(all) < max; page++ {
+		q := url.Values{"filter": {filter}, "filter_timezone": {tz}, "sort_by": {"due_date"},
+			"order_by": {"asc"}, "per_page": {"50"}, "page": {strconv.Itoa(page)}}
+		var ts []Task
+		if err := c.do(ctx, token, http.MethodGet, "/api/v1/tasks?"+q.Encode(), nil, &ts); err != nil {
+			return nil, err
+		}
+		all = append(all, ts...)
+		if len(ts) < 50 {
+			break
+		}
+	}
+	if len(all) > max {
+		all = all[:max]
+	}
+	return all, nil
 }
 
 // NoDate is how Vikunja writes "no due date".

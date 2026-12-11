@@ -2,20 +2,42 @@
 
 ## What is exposed
 
-Only the **intake** listener (`POST /api/capture`) is meant to be reachable
-from the internet. Everything else (health, and later the web UI) is on the
-private listener; keep it on your LAN or VPN.
+Only the **intake** listener is meant to be reachable from the internet. It
+serves two endpoints, each for one kind of token:
 
-The intake endpoint:
-- requires a per-device bearer token (`cap_` + 256 random bits). Only its
-  SHA-256 is stored; it is shown once, when made, and can be revoked;
-- accepts a JSON body of at most 4 KB and text of at most 2,000 characters,
-  and refuses unknown fields;
-- is rate limited per device and overall;
-- answers with fixed sentences, never error details.
+| Endpoint | Token scope | A stolen token can |
+|---|---|---|
+| `POST /api/capture` | `capture` | add text to its owner's Vikunja Inbox |
+| `GET /api/agenda` | `widget` (`device-add … --widget`) | read the titles of its owner's tasks due today or overdue, and the countdowns |
 
-A stolen device token can add text to its owner's Vikunja Inbox, and nothing
-else. Revoke it with `capture device-revoke`.
+A token works on its own endpoint only: a widget token can't add tasks, and
+a capture token can't read them. Everything else (health, and later the web
+UI) is on the private listener; keep it on your LAN or VPN.
+
+Both endpoints:
+- require a per-device bearer token (`cap_` + 256 random bits). Only its
+  SHA-256 is stored; it is shown once, when made, and can be revoked
+  (`capture device-revoke`); `capture devices` shows each token's scope and
+  when it was last used;
+- are rate limited per token and overall;
+- answer with fixed messages, never error details.
+
+The capture endpoint accepts a JSON body of at most 4 KB and text of at most
+2,000 characters, and refuses unknown fields. The agenda returns titles,
+project names, due dates and priorities, never descriptions.
+
+The Scriptable widget keeps its token in the iPhone Keychain, not in the
+script, so sharing the script shares no secret.
+
+### The daily notification
+
+It goes through ntfy.sh, where the **topic name is the only protection**:
+whoever knows it can read and send messages on it. So the topic is random
+(about 124 bits), stored sealed like the Vikunja token, shown once, never
+logged, and only counts are sent ("3 due today · 1 overdue"), never task
+names. Replace it with `capture ntfy-topic` if it leaks; turn it off with
+`capture ntfy-topic <you> off`. The service's only internet access is HTTPS
+for this (see the network policy).
 
 ## Secrets
 

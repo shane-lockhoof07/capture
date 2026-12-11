@@ -13,6 +13,10 @@
 //	CAPTURE_FAST_MODEL     the fast lane's model                         (default qwen3.5:9b)
 //	CAPTURE_STRONG_MODEL   the strong lane's model, "+think" to think    (default qwen3.5:35b)
 //	CAPTURE_TODAY_PROJECT  the project for to-dos due today              (default Daily)
+//	CAPTURE_COUNTDOWN_PROJECT  the project whose tasks are countdowns    (default Countdowns)
+//	CAPTURE_NTFY_URL       ntfy server for the daily notification        (default https://ntfy.sh)
+//	CAPTURE_DIGEST_AT      when the daily notification goes out, HH:MM   (default 07:00)
+//	CAPTURE_VIKUNJA_LINK   what tapping the notification opens (e.g. Vikunja's address on the phone)
 package main
 
 import (
@@ -32,11 +36,13 @@ import (
 
 	"golang.org/x/term"
 
+	"capture/internal/agenda"
 	"capture/internal/crypto"
 	"capture/internal/evalrun"
 	"capture/internal/inbox"
 	"capture/internal/intake"
 	"capture/internal/modelhub"
+	"capture/internal/notify"
 	"capture/internal/sortlane"
 	"capture/internal/store"
 	"capture/internal/vikunja"
@@ -52,7 +58,12 @@ const usage = `capture: voice notes into Vikunja
   capture vikunja-token <username>              read the person's Vikunja API token from stdin, check it, save it sealed
   capture inbox-project <username> <id|auto>    where raw captures land (auto: the project called "Inbox")
   capture projects <username>                   list the person's Vikunja projects (ids for inbox-project)
-  capture device-add <username> <device-name>   make a device token (shown once)
+  capture device-add <username> <device-name> [--widget]
+                                                make a device token (shown once); --widget: one that can
+                                                only read the agenda, for the phone's widgets
+  capture agenda <username>                     print what the widgets show (today, overdue, countdowns)
+  capture ntfy-topic <username> [off]           make the daily notification's ntfy topic (shown once)
+  capture ntfy-test <username>                  send today's notification now
   capture devices <username>
   capture device-revoke <username> <device-name>
   capture eval -models a,b[+think] [-cases file]  sort sample captures with each model (via model-hub) and score them
@@ -104,6 +115,12 @@ func main() {
 		err = inboxProject(ctx, st, args)
 	case "projects":
 		err = projects(ctx, st, args)
+	case "agenda":
+		err = showAgenda(ctx, st, args)
+	case "ntfy-topic":
+		err = ntfyTopic(ctx, st, args)
+	case "ntfy-test":
+		err = ntfyTest(ctx, st, args)
 	case "device-add":
 		err = deviceAdd(ctx, st, args)
 	case "devices":
@@ -151,6 +168,20 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 	}
 	go d.RetryLoop(ctx, time.Minute)
 
+	vk := d.Vikunja.(*vikunja.Client)
+	agendaFor := func(ctx context.Context, userID int64) (agenda.Agenda, error) {
+		u, err := st.UserByID(ctx, userID)
+		if err != nil {
+			return agenda.Agenda{}, err
+		}
+		token, err := userToken(keys, u)
+		if err != nil {
+			return agenda.Agenda{}, err
+		}
+		return agenda.Build(ctx, vk, token, time.Now(), env("CAPTURE_COUNTDOWN_PROJECT", "Countdowns"))
+	}
+	go dailyNotice(ctx, log, st, keys, agendaFor)
+
 	in := &intake.Handler{
 		Store:   st,
 		Deliver: d.Deliver,
@@ -159,6 +190,9 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		// Everyone together: thirty in a row, then two a minute.
 		Global: intake.NewLimiter(30, 30*time.Second),
 		Log:    log,
+		Agenda: func(ctx context.Context, userID int64) (any, error) { return agendaFor(ctx, userID) },
+		// Widgets refresh every 15 minutes or so; opening them a lot adds a few.
+		Widgets: intake.NewLimiter(20, 2*time.Minute),
 	}
 
 	web := http.NewServeMux()
@@ -350,18 +384,26 @@ func projects(ctx context.Context, st *store.Store, args []string) error {
 }
 
 func deviceAdd(ctx context.Context, st *store.Store, args []string) error {
+	scope := store.ScopeCapture
+	if len(args) == 3 && args[2] == "--widget" {
+		scope, args = store.ScopeWidget, args[:2]
+	}
 	if len(args) != 2 {
-		return errors.New("usage: capture device-add <username> <device-name>")
+		return errors.New("usage: capture device-add <username> <device-name> [--widget]")
 	}
 	u, err := st.UserByUsername(ctx, args[0])
 	if err != nil {
 		return fmt.Errorf("user %q: %w", args[0], err)
 	}
 	token, hash, hint := intake.NewToken()
-	if _, err := st.CreateDevice(ctx, u.ID, args[1], hash, hint); err != nil {
+	if _, err := st.CreateDevice(ctx, u.ID, args[1], scope, hash, hint); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "device %q added for %s. Its token, shown only this once:\n", args[1], u.Username)
+	what := "It can only post captures."
+	if scope == store.ScopeWidget {
+		what = "It can only read the agenda (today's and overdue tasks, countdowns)."
+	}
+	fmt.Fprintf(os.Stderr, "device %q added for %s. %s Its token, shown only this once:\n", args[1], u.Username, what)
 	fmt.Println(token)
 	return nil
 }
@@ -384,7 +426,7 @@ func devices(ctx context.Context, st *store.Store, args []string) error {
 		if d.LastUsedAt != nil {
 			last = "last used " + d.LastUsedAt.Format("2006-01-02 15:04")
 		}
-		fmt.Printf("%-20s …%s  %s, %s\n", d.Name, d.Hint, state, last)
+		fmt.Printf("%-20s %-8s …%s  %s, %s\n", d.Name, d.Scope, d.Hint, state, last)
 	}
 	return nil
 }
@@ -402,6 +444,170 @@ func deviceRevoke(ctx context.Context, st *store.Store, args []string) error {
 	}
 	fmt.Println("revoked")
 	return nil
+}
+
+// ---- the phone: agenda and the daily notification
+
+func userToken(keys *crypto.Keyring, u store.User) (string, error) {
+	if u.TokenSealed == "" {
+		return "", inbox.ErrNoToken
+	}
+	return keys.Open(inbox.TokenContext(u.ID), u.TokenSealed)
+}
+
+func ntfyContext(userID int64) string { return fmt.Sprintf("user:%d:ntfy_topic", userID) }
+
+func cliAgenda(ctx context.Context, st *store.Store, u store.User) (agenda.Agenda, error) {
+	token, err := userToken(mustKeys(), u)
+	if err != nil {
+		return agenda.Agenda{}, err
+	}
+	vk := vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL"))
+	return agenda.Build(ctx, vk, token, time.Now(), env("CAPTURE_COUNTDOWN_PROJECT", "Countdowns"))
+}
+
+func showAgenda(ctx context.Context, st *store.Store, args []string) error {
+	u, err := oneUser(ctx, st, args, "capture agenda <username>")
+	if err != nil {
+		return err
+	}
+	a, err := cliAgenda(ctx, st, u)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d due today, %d overdue\n", a.DueToday, a.Overdue)
+	for _, t := range a.Tasks {
+		mark := "today  "
+		if t.Overdue {
+			mark = "overdue"
+		}
+		fmt.Printf("  %s %s  %s  (%s)\n", mark, t.Due.Format("Mon Jan 2 15:04"), t.Title, t.Project)
+	}
+	fmt.Printf("%d countdowns\n", len(a.Countdowns))
+	for _, c := range a.Countdowns {
+		fmt.Printf("  %-7s %s  %s\n", c.Label, c.Date, c.Title)
+	}
+	return nil
+}
+
+// ntfyTopic makes a new random topic, saves it sealed and shows it once: it
+// is the only thing protecting the notifications, so it is never logged.
+func ntfyTopic(ctx context.Context, st *store.Store, args []string) error {
+	off := len(args) == 2 && args[1] == "off"
+	if off {
+		args = args[:1]
+	}
+	u, err := oneUser(ctx, st, args, "capture ntfy-topic <username> [off]")
+	if err != nil {
+		return err
+	}
+	if off {
+		if err := st.SetNtfyTopic(ctx, u.ID, ""); err != nil {
+			return err
+		}
+		fmt.Println("daily notification off")
+		return nil
+	}
+	keys := mustKeys()
+	topic := notify.NewTopic()
+	sealed, err := keys.Seal(ntfyContext(u.ID), topic)
+	if err != nil {
+		return err
+	}
+	if err := st.SetNtfyTopic(ctx, u.ID, sealed); err != nil {
+		return err
+	}
+	server := env("CAPTURE_NTFY_URL", "https://ntfy.sh")
+	fmt.Fprintf(os.Stderr, "In the ntfy app: + , server %s, topic below (shown only this once; a new one replaces it):\n", server)
+	fmt.Println(topic)
+	return nil
+}
+
+func ntfyTest(ctx context.Context, st *store.Store, args []string) error {
+	u, err := oneUser(ctx, st, args, "capture ntfy-test <username>")
+	if err != nil {
+		return err
+	}
+	if u.NtfySealed == "" {
+		return errors.New("no ntfy topic: run `capture ntfy-topic` first")
+	}
+	topic, err := mustKeys().Open(ntfyContext(u.ID), u.NtfySealed)
+	if err != nil {
+		return err
+	}
+	a, err := cliAgenda(ctx, st, u)
+	if err != nil {
+		return err
+	}
+	msg := a.Summary()
+	if msg == "" {
+		msg = "Nothing due today, nothing overdue."
+	}
+	if err := notify.New(env("CAPTURE_NTFY_URL", "https://ntfy.sh")).Send(ctx, topic, "Today", msg, os.Getenv("CAPTURE_VIKUNJA_LINK")); err != nil {
+		return err
+	}
+	fmt.Println("sent:", msg)
+	return nil
+}
+
+// dailyNotice sends each person with an ntfy topic one notification a day at
+// CAPTURE_DIGEST_AT: how many tasks are due today and how many are overdue.
+// Nothing is sent on a day with neither. A missed morning (the service down)
+// is caught up until noon, then skipped.
+func dailyNotice(ctx context.Context, log *slog.Logger, st *store.Store, keys *crypto.Keyring,
+	agendaFor func(context.Context, int64) (agenda.Agenda, error)) {
+	at := env("CAPTURE_DIGEST_AT", "07:00")
+	hm, err := time.Parse("15:04", at)
+	if err != nil {
+		log.Error("CAPTURE_DIGEST_AT must be HH:MM; daily notification off", "value", at)
+		return
+	}
+	nt := notify.New(env("CAPTURE_NTFY_URL", "https://ntfy.sh"))
+	link := os.Getenv("CAPTURE_VIKUNJA_LINK")
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		start := time.Date(now.Year(), now.Month(), now.Day(), hm.Hour(), hm.Minute(), 0, 0, now.Location())
+		if now.Before(start) || now.Hour() >= 12 && start.Hour() < 12 {
+			continue
+		}
+		day := now.Format("2006-01-02")
+		us, err := st.Users(ctx)
+		if err != nil {
+			continue
+		}
+		for _, u := range us {
+			if !u.Active || u.NtfySealed == "" || u.DigestSentOn == day {
+				continue
+			}
+			topic, err := keys.Open(ntfyContext(u.ID), u.NtfySealed)
+			if err != nil {
+				log.Error("ntfy topic won't open", "user", u.ID, "err", err)
+				continue
+			}
+			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			a, err := agendaFor(actx, u.ID)
+			if err == nil {
+				if msg := a.Summary(); msg != "" {
+					err = nt.Send(actx, topic, "Today", msg, link)
+				}
+			}
+			cancel()
+			if err != nil {
+				log.Warn("daily notification not sent; will retry", "user", u.ID, "err", err)
+				continue
+			}
+			if err := st.MarkDigestSent(ctx, u.ID, day); err != nil {
+				log.Error("recording the daily notification", "user", u.ID, "err", err)
+			}
+		}
+	}
 }
 
 // ---- helpers

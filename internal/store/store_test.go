@@ -36,10 +36,10 @@ func TestDevices(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	uid, _ := s.CreateUser(ctx, "alex", "Alex", true)
-	if _, err := s.CreateDevice(ctx, uid, "iphone", []byte("h1"), "abcd"); err != nil {
+	if _, err := s.CreateDevice(ctx, uid, "iphone", "capture", []byte("h1"), "abcd"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateDevice(ctx, uid, "iphone", []byte("h2"), "efgh"); err == nil {
+	if _, err := s.CreateDevice(ctx, uid, "iphone", "capture", []byte("h2"), "efgh"); err == nil {
 		t.Fatal("a person's device names are unique")
 	}
 	d, err := s.DeviceByTokenHash(ctx, []byte("h1"))
@@ -61,7 +61,7 @@ func TestInactiveUserDevicesStop(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	uid, _ := s.CreateUser(ctx, "gone", "", false)
-	s.CreateDevice(ctx, uid, "phone", []byte("h"), "zzzz")
+	s.CreateDevice(ctx, uid, "phone", "capture", []byte("h"), "zzzz")
 	s.db.Exec(`UPDATE users SET active = false WHERE id = $1`, uid)
 	if _, err := s.DeviceByTokenHash(ctx, []byte("h")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("inactive user's device works: %v", err)
