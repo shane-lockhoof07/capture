@@ -3,7 +3,7 @@
 // One script, two widgets. Add a Scriptable widget, choose this script, and
 // set its Parameter:
 //   tasks       (or empty)  today's and overdue tasks across all projects,
-//                           with a + to add one (medium or large size)
+//                           with a + to add one (on the small size, tapping anywhere adds one)
 //   countdowns              days to the dates in your Countdowns project,
 //                           as "2W 3D" (any size)
 //
@@ -112,8 +112,11 @@ function header(w, title, sub, plus) {
 function tasksWidget(w, a, family) {
   const sub = [a.due_today ? a.due_today + " today" : "", a.overdue ? a.overdue + " overdue" : ""]
     .filter(Boolean).join(" · ")
-  header(w, "Today", sub, family !== "small")
-  if (OPEN_URL) w.url = OPEN_URL
+  header(w, "Today", sub, true)
+  // A small widget can't have its own buttons (iOS gives it one tap action),
+  // so there the whole widget opens Add Task, as its + shows.
+  if (family === "small") w.url = ADD_URL
+  else if (OPEN_URL) w.url = OPEN_URL
   const n = rowsFor(family, "tasks")
   if (!a.tasks.length) {
     const t = w.addText("Nothing due. 🎉")

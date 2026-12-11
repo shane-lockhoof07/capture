@@ -96,7 +96,7 @@ event on its due date, shown as "2W 3D").
 2. In Scriptable, a new script with the file's contents; run it once and
    enter your intake address and the token (they go into the iPhone Keychain).
 3. Add Scriptable widgets to the home screen, choose the script, and set the
-   Parameter to `tasks` (medium or large) or `countdowns`.
+   Parameter to `tasks` (any size; on the small one a tap anywhere opens Add Task) or `countdowns`.
 
 **Add Task** (what the + opens), a shortcut named exactly that:
 
