@@ -53,15 +53,18 @@ type User struct {
 	InboxProjectID int64  // 0 = the person's Vikunja default project
 	NtfySealed     string // "" = no daily notification
 	DigestSentOn   string // YYYY-MM-DD, "" = never
+	DigestAt       string // HH:MM, "" = the service default
+	HasPassword    bool   // may sign in to the web page
 }
 
 const userCols = `id, username, display_name, is_admin, active,
 	COALESCE(vikunja_token_sealed, ''), COALESCE(inbox_project_id, 0),
-	COALESCE(ntfy_topic_sealed, ''), COALESCE(to_char(digest_sent_on, 'YYYY-MM-DD'), '')`
+	COALESCE(ntfy_topic_sealed, ''), COALESCE(to_char(digest_sent_on, 'YYYY-MM-DD'), ''),
+	COALESCE(digest_at, ''), password_hash IS NOT NULL`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Active, &u.TokenSealed, &u.InboxProjectID, &u.NtfySealed, &u.DigestSentOn)
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Active, &u.TokenSealed, &u.InboxProjectID, &u.NtfySealed, &u.DigestSentOn, &u.DigestAt, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -382,11 +385,13 @@ func (s *Store) TouchWrite(ctx context.Context, id int64) error {
 	return s.exec1(ctx, `UPDATE captures SET last_write_at = now() WHERE id = $1`, id)
 }
 
-// FinishSort records the outcome: state fast, strong or skipped.
+// FinishSort records the outcome: state fast, strong or skipped. It doesn't
+// touch last_write_at: a pass that only commented (or agreed) wrote nothing,
+// and a person's edit must still count as theirs on a later pass.
 func (s *Store) FinishSort(ctx context.Context, id int64, state, model string) error {
 	return s.exec1(ctx, `
 		UPDATE captures SET sort_state = $2, sort_model = NULLIF($3, ''), sort_request_id = NULL,
-		       sort_error = NULL, sort_next_at = NULL, sorted_at = now(), last_write_at = now()
+		       sort_error = NULL, sort_next_at = NULL, sorted_at = now()
 		WHERE id = $1`, id, state, model)
 }
 

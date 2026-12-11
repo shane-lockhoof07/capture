@@ -49,9 +49,28 @@ model wasn't sure about.
 | Listener | Port | Serves | Expose |
 |---|---|---|---|
 | intake | 8081 | `POST /api/capture` (capture tokens), `GET /api/agenda` (widget tokens) | to the internet (e.g. Tailscale Funnel), so the phone needs no VPN |
-| web | 8080 | health; later the status page and settings | LAN / VPN only |
+| web | 8080 | the web page (below) and health | LAN / VPN only, over HTTPS (e.g. Tailscale Serve) |
 
 See [SECURITY.md](SECURITY.md).
+
+### The web page
+
+On the private listener, after signing in (`capture set-password <you>` sets
+the password; it's asked for, hidden):
+
+- **Capture**: a box for typing or pasting anything, up to 20,000 characters
+  (the phone's limit is 2,000). Tick **Think hard** to skip the fast model:
+  the large one sorts it at night.
+- **Recent captures**: where each one is (waiting for Vikunja, sorted by
+  which model, waiting for tonight's check, given up and why), a link to its
+  task(s), and buttons to try Vikunja again, sort again now, or queue it for
+  the large model.
+- **Settings**: make and revoke device tokens (shown once), turn the daily
+  notification on or off, replace its topic, send a test, pick its time;
+  change your password. Which models run is shown; it's set on the server.
+
+The session cookie is `Secure`, so the page needs HTTPS: put it behind a TLS
+proxy (the homelab uses Tailscale Serve).
 
 ## Run it
 
@@ -72,6 +91,7 @@ capture vikunja-token alex           # paste a Vikunja API token; it's checked, 
 capture projects alex                # optional: pick an Inbox project
 capture inbox-project alex 12        # (otherwise your project called "Inbox" is used)
 capture device-add alex iphone       # prints the phone's token, once
+capture set-password alex            # for the web page (asked for, hidden)
 ```
 
 The Vikunja API token (Vikunja → Settings → API Tokens) needs: tasks,
@@ -135,8 +155,8 @@ run against a database whose name doesn't contain `test` (or is `ci`).
 - [x] Fast pass (local model via model-hub's queue), escalation rules
 - [x] iPhone widgets (today and overdue, countdowns) and a daily ntfy notification
 - [x] Overnight pass with the large model; edits made by people are respected
-- [ ] Web form for long text ("think hard"), status and settings page
-- [ ] Wake-on-LAN for the model machine; a desk-display card to start a missed night's run
+- [x] Web form for long text ("think hard"), status and settings page
+- [x] Wake-on-LAN for the model machine (through model-hub)
 
 ## License
 

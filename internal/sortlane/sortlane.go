@@ -127,10 +127,16 @@ var punct = regexp.MustCompile(`[^\p{L}\p{N}' ]+`)
 var filler = map[string]bool{"hey": true, "okay": true, "ok": true, "so": true, "um": true, "uh": true,
 	"please": true, "let's": true, "lets": true, "siri": true}
 
+// RouteThink is the web page's "think hard" box: straight to the strong lane.
+const RouteThink = "think"
+
 // Queue is called once a capture is in the Inbox: it marks it for a lane
 // and wakes the worker.
-func (w *Worker) Queue(ctx context.Context, captureID int64, text string) {
+func (w *Worker) Queue(ctx context.Context, captureID int64, route, text string) {
 	lane, why := w.Lane(text)
+	if route == RouteThink {
+		lane, why = "strong", "asked to think"
+	}
 	if err := w.Store.QueueSort(ctx, captureID, lane, why); err != nil {
 		w.Log.Error("queueing capture for the model", "capture", captureID, "err", err)
 		return

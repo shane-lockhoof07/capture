@@ -5,7 +5,7 @@
 //	CAPTURE_DATABASE_URL   postgres://user:pass@host:5432/db?sslmode=disable   (required)
 //	CAPTURE_MASTER_KEYS    "1:<base64 32 bytes>"; seals Vikunja tokens (`capture new-master-key`)
 //	CAPTURE_VIKUNJA_URL    Vikunja's base URL as this service reaches it (required for serve)
-//	CAPTURE_WEB_ADDR       private listener: health, later the UI       (default :8080)
+//	CAPTURE_WEB_ADDR       private listener: the web page and health     (default :8080)
 //	CAPTURE_INTAKE_ADDR    public listener: POST /api/capture only       (default :8081)
 //	TZ                     time zone for "captured at" lines (default: the system's)
 //	MODELHUB_URL           model-hub, for the model lane and `eval` (e.g. http://10.43.77.79:8080)
@@ -16,7 +16,7 @@
 //	CAPTURE_NIGHTLY_CHECK  "off": the strong model only gets unsure captures (default on)
 //	CAPTURE_COUNTDOWN_PROJECT  the project whose tasks are countdowns    (default Countdowns)
 //	CAPTURE_NTFY_URL       ntfy server for the daily notification        (default https://ntfy.sh)
-//	CAPTURE_DIGEST_AT      when the daily notification goes out, HH:MM   (default 07:00)
+//	CAPTURE_DIGEST_AT      when the daily notification goes out, HH:MM   (default 07:00; each person can change theirs)
 //	CAPTURE_VIKUNJA_LINK   what tapping the notification opens (e.g. Vikunja's address on the phone)
 package main
 
@@ -47,6 +47,7 @@ import (
 	"capture/internal/sortlane"
 	"capture/internal/store"
 	"capture/internal/vikunja"
+	"capture/internal/web"
 )
 
 const usage = `capture: voice notes into Vikunja
@@ -56,6 +57,7 @@ const usage = `capture: voice notes into Vikunja
   capture new-master-key                        print a key for CAPTURE_MASTER_KEYS
   capture user-add <username> [--admin] [--name "Display Name"]
   capture users
+  capture set-password <username> [off]         set the password for the web page (asked for, hidden); off: no web sign-in
   capture vikunja-token <username>              read the person's Vikunja API token from stdin, check it, save it sealed
   capture inbox-project <username> <id|auto>    where raw captures land (auto: the project called "Inbox")
   capture projects <username>                   list the person's Vikunja projects (ids for inbox-project)
@@ -110,6 +112,8 @@ func main() {
 		err = userAdd(ctx, st, args)
 	case "users":
 		err = users(ctx, st)
+	case "set-password":
+		err = setPassword(ctx, st, args)
 	case "vikunja-token":
 		err = vikunjaToken(ctx, st, args)
 	case "inbox-project":
@@ -148,6 +152,11 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Keys:    keys,
 		Log:     log,
 	}
+	wcfg := web.Config{
+		DigestDefault: env("CAPTURE_DIGEST_AT", "07:00"),
+		VikunjaLink:   os.Getenv("CAPTURE_VIKUNJA_LINK"),
+	}
+	var kick func()
 	if os.Getenv("MODELHUB_URL") != "" && os.Getenv("MODELHUB_TOKEN") != "" {
 		cfg := sortlane.DefaultConfig()
 		cfg.FastModel = env("CAPTURE_FAST_MODEL", cfg.FastModel)
@@ -163,6 +172,8 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 			Config:  cfg,
 		}
 		d.Inboxed = sw.Queue
+		kick = sw.Kick
+		wcfg.ModelPass, wcfg.FastModel, wcfg.StrongModel, wcfg.NightlyCheck = true, cfg.FastModel, cfg.StrongModel, cfg.NightlyCheck
 		go sw.Run(ctx, 15*time.Second)
 		log.Info("model pass on", "fast", cfg.FastModel, "strong", cfg.StrongModel, "nightly_check", cfg.NightlyCheck)
 	} else {
@@ -197,8 +208,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Widgets: intake.NewLimiter(20, 2*time.Minute),
 	}
 
-	web := http.NewServeMux()
-	web.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	health := func(w http.ResponseWriter, r *http.Request) {
 		c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := st.Ping(c); err != nil {
@@ -206,10 +216,52 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 			return
 		}
 		fmt.Fprintln(w, "ok")
-	})
+	}
+	nt := notify.New(env("CAPTURE_NTFY_URL", "https://ntfy.sh"))
+	page := &web.Handler{
+		Store:   st,
+		Deliver: d.Deliver,
+		Kick:    kick,
+		NewNtfyTopic: func(ctx context.Context, userID int64) (string, error) {
+			topic := notify.NewTopic()
+			sealed, err := keys.Seal(ntfyContext(userID), topic)
+			if err != nil {
+				return "", err
+			}
+			return topic, st.SetNtfyTopic(ctx, userID, sealed)
+		},
+		NtfyTest: func(ctx context.Context, userID int64) (string, error) {
+			u, err := st.UserByID(ctx, userID)
+			if err != nil {
+				return "", err
+			}
+			if u.NtfySealed == "" {
+				return "", errors.New("no ntfy topic")
+			}
+			topic, err := keys.Open(ntfyContext(u.ID), u.NtfySealed)
+			if err != nil {
+				return "", err
+			}
+			a, err := agendaFor(ctx, u.ID)
+			if err != nil {
+				return "", err
+			}
+			msg := a.Summary()
+			if msg == "" {
+				msg = "Nothing due today, nothing overdue."
+			}
+			return msg, nt.Send(ctx, topic, "Today", msg, wcfg.VikunjaLink)
+		},
+		Log:    log,
+		Config: wcfg,
+		// Sign-in: five tries per person, then one a minute; twenty in all,
+		// then one every ten seconds.
+		PerUser: intake.NewLimiter(5, time.Minute),
+		Global:  intake.NewLimiter(20, 10*time.Second),
+	}
 
 	servers := []*http.Server{
-		newServer(env("CAPTURE_WEB_ADDR", ":8080"), web),
+		newServer(env("CAPTURE_WEB_ADDR", ":8080"), page.Mux(health)),
 		newServer(env("CAPTURE_INTAKE_ADDR", ":8081"), in.Mux()),
 	}
 	errc := make(chan error, len(servers))
@@ -279,7 +331,11 @@ func users(ctx context.Context, st *store.Store) error {
 		if u.InboxProjectID > 0 {
 			inbox = fmt.Sprintf("project %d", u.InboxProjectID)
 		}
-		fmt.Printf("%-4d %-16s admin=%-5v active=%-5v %s, inbox: %s\n", u.ID, u.Username, u.IsAdmin, u.Active, tok, inbox)
+		pw := "no web password"
+		if u.HasPassword {
+			pw = "web password set"
+		}
+		fmt.Printf("%-4d %-16s admin=%-5v active=%-5v %s, %s, inbox: %s\n", u.ID, u.Username, u.IsAdmin, u.Active, tok, pw, inbox)
 	}
 	return nil
 }
@@ -558,10 +614,9 @@ func ntfyTest(ctx context.Context, st *store.Store, args []string) error {
 // is caught up until noon, then skipped.
 func dailyNotice(ctx context.Context, log *slog.Logger, st *store.Store, keys *crypto.Keyring,
 	agendaFor func(context.Context, int64) (agenda.Agenda, error)) {
-	at := env("CAPTURE_DIGEST_AT", "07:00")
-	hm, err := time.Parse("15:04", at)
-	if err != nil {
-		log.Error("CAPTURE_DIGEST_AT must be HH:MM; daily notification off", "value", at)
+	def := env("CAPTURE_DIGEST_AT", "07:00")
+	if _, err := time.Parse("15:04", def); err != nil {
+		log.Error("CAPTURE_DIGEST_AT must be HH:MM; daily notification off", "value", def)
 		return
 	}
 	nt := notify.New(env("CAPTURE_NTFY_URL", "https://ntfy.sh"))
@@ -575,17 +630,13 @@ func dailyNotice(ctx context.Context, log *slog.Logger, st *store.Store, keys *c
 		case <-t.C:
 		}
 		now := time.Now()
-		start := time.Date(now.Year(), now.Month(), now.Day(), hm.Hour(), hm.Minute(), 0, 0, now.Location())
-		if now.Before(start) || now.Hour() >= 12 && start.Hour() < 12 {
-			continue
-		}
 		day := now.Format("2006-01-02")
 		us, err := st.Users(ctx)
 		if err != nil {
 			continue
 		}
 		for _, u := range us {
-			if !u.Active || u.NtfySealed == "" || u.DigestSentOn == day {
+			if !u.Active || u.NtfySealed == "" || u.DigestSentOn == day || !digestDue(now, firstNonEmpty(u.DigestAt, def)) {
 				continue
 			}
 			topic, err := keys.Open(ntfyContext(u.ID), u.NtfySealed)
@@ -610,6 +661,73 @@ func dailyNotice(ctx context.Context, log *slog.Logger, st *store.Store, keys *c
 			}
 		}
 	}
+}
+
+// digestDue: from the person's time until noon (a missed morning is caught
+// up until then); for a time after noon, until midnight.
+func digestDue(now time.Time, at string) bool {
+	hm, err := time.Parse("15:04", at)
+	if err != nil {
+		return false
+	}
+	start := time.Date(now.Year(), now.Month(), now.Day(), hm.Hour(), hm.Minute(), 0, 0, now.Location())
+	return !now.Before(start) && !(now.Hour() >= 12 && start.Hour() < 12)
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// setPassword asks for the password twice, hidden, so it never appears in
+// a command line or shell history.
+func setPassword(ctx context.Context, st *store.Store, args []string) error {
+	off := len(args) == 2 && args[1] == "off"
+	if off {
+		args = args[:1]
+	}
+	u, err := oneUser(ctx, st, args, "capture set-password <username> [off]")
+	if err != nil {
+		return err
+	}
+	if off {
+		if err := st.SetPassword(ctx, u.ID, ""); err != nil {
+			return err
+		}
+		fmt.Println("web sign-in off for", u.Username)
+		return nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return errors.New("run this in a terminal (kubectl exec -it): the password is asked for, hidden")
+	}
+	read := func(prompt string) (string, error) {
+		fmt.Fprint(os.Stderr, prompt)
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		return string(b), err
+	}
+	pw, err := read(fmt.Sprintf("New password for %s (%d+ characters, hidden): ", u.Username, web.MinPasswordLen))
+	if err != nil {
+		return err
+	}
+	again, err := read("Again: ")
+	if err != nil {
+		return err
+	}
+	if pw != again {
+		return errors.New("the two passwords differ")
+	}
+	hash, err := web.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if err := st.SetPassword(ctx, u.ID, hash); err != nil {
+		return err
+	}
+	fmt.Println("password set; any web sessions were signed out")
+	return nil
 }
 
 // ---- helpers

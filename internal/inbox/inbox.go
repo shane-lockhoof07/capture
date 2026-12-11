@@ -56,7 +56,7 @@ type Deliverer struct {
 	Log     *slog.Logger
 	Loc     *time.Location // for the "captured at" line
 	// Inboxed, if set, is called once a capture is in Vikunja (the model pass).
-	Inboxed func(ctx context.Context, captureID int64, text string)
+	Inboxed func(ctx context.Context, captureID int64, route, text string)
 }
 
 // claimHold is how long a deliverer holds a capture: longer than a Vikunja
@@ -93,7 +93,7 @@ func (d *Deliverer) Deliver(ctx context.Context, captureID int64) error {
 		if err == nil {
 			if d.Inboxed != nil {
 				qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				d.Inboxed(qctx, c.ID, c.RawText)
+				d.Inboxed(qctx, c.ID, c.Route, c.RawText)
 				cancel()
 			}
 			return nil
