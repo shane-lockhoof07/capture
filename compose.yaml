@@ -1,0 +1,53 @@
+# capture and its Postgres on one machine. Vikunja is not included: point
+# CAPTURE_VIKUNJA_URL at yours.
+#
+#   cp .env.example .env            # fill it in
+#   docker compose up -d
+#   docker compose exec capture /capture user-add alex --admin
+#
+# Runs the published image; add --build to build this checkout instead.
+name: capture
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: unless-stopped
+    command: ["-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "password_encryption=scram-sha-256"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/k8s/base/10-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+    healthcheck:
+      # Over TCP: the first start's setup server listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capture", "-d", "capture"]
+      interval: 5s
+      retries: 20
+
+  capture:
+    image: ghcr.io/shane-lockhoof07/capture:${CAPTURE_VERSION:-latest}
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CAPTURE_DATABASE_URL: postgres://capture:${APP_DB_PASSWORD}@postgres:5432/capture?sslmode=disable
+      CAPTURE_MASTER_KEYS: ${CAPTURE_MASTER_KEYS:?set CAPTURE_MASTER_KEYS in .env}
+      CAPTURE_VIKUNJA_URL: ${CAPTURE_VIKUNJA_URL:?set CAPTURE_VIKUNJA_URL in .env}
+      CAPTURE_VIKUNJA_LINK: ${CAPTURE_VIKUNJA_LINK:-}
+      MODELHUB_URL: ${MODELHUB_URL:-}
+      MODELHUB_TOKEN: ${MODELHUB_TOKEN:-}
+      TZ: ${TZ:-UTC}
+    # Lets CAPTURE_VIKUNJA_URL reach a Vikunja on this same machine.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # This machine only. Put an HTTPS proxy in front for anything else.
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080" # the web page: keep it private
+      - "127.0.0.1:${INTAKE_PORT:-8081}:8081" # what the phone posts to
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:

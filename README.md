@@ -74,8 +74,40 @@ proxy (the homelab uses Tailscale Serve).
 
 ## Run it
 
-It needs Postgres and a Vikunja instance. On Kubernetes (built for a
-single-node k3s with a local registry):
+It needs a [Vikunja](https://vikunja.io/docs/installing/) instance you already run.
+
+### Docker Compose
+
+On any machine with Docker. Postgres is included:
+
+```sh
+git clone https://github.com/shane-lockhoof07/capture.git && cd capture
+cp .env.example .env            # fill it in; each setting says how
+docker compose up -d
+```
+
+Then [set up a person](#set-up-a-person). The web page is at
+http://localhost:8080. Both ports listen on this machine only, so put an HTTPS
+proxy in front to reach them from a phone.
+
+**Update:** set `CAPTURE_VERSION` in `.env` to a
+[release](https://github.com/shane-lockhoof07/capture/releases), back up, then
+`git pull && docker compose pull && docker compose up -d`. Going back to an older
+image doesn't undo database changes; restore the backup for that.
+
+**Back up** the database, and keep a copy of `.env` (it holds the master key):
+
+```sh
+docker compose exec -T postgres pg_dump -U capture -d capture -Fc > capture.dump
+```
+
+To run the code you have checked out instead of a release:
+`docker compose up -d --build`.
+
+### Kubernetes
+
+Built for a single-node k3s with a local registry; it includes Postgres and a
+nightly dump:
 
 ```sh
 cp deploy/k8s/secrets.example.yaml /tmp/secrets.yaml   # fill in, apply, delete
@@ -83,7 +115,10 @@ kubectl apply -f deploy/k8s/base/namespace.yaml && kubectl apply -f /tmp/secrets
 deploy/k8s-update.sh            # or --overlay <your overlay>
 ```
 
-Then, inside the pod (`kubectl -n capture exec -it deploy/capture -- /capture …`):
+### Set up a person
+
+Run these inside the container: `docker compose exec capture /capture …`, or
+`kubectl -n capture exec -it deploy/capture -- /capture …`.
 
 ```sh
 capture user-add alex --admin
@@ -147,6 +182,16 @@ go test -p 1 ./...
 
 Tests that need the database skip without `TEST_DATABASE_URL`, and refuse to
 run against a database whose name doesn't contain `test` (or is `ci`).
+
+## Release
+
+```sh
+git tag -a v1.2.3 -m "v1.2.3" && git push origin v1.2.3     # a commit on main
+```
+
+The tag runs CI, publishes `ghcr.io/shane-lockhoof07/capture:v1.2.3` for amd64 and
+arm64, and creates the GitHub release. `capture version`, the startup log and the
+settings page show what is running; builds that aren't releases say `dev`.
 
 ## Roadmap
 

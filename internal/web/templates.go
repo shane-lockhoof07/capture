@@ -199,6 +199,8 @@ const settingsHTML = `{{define "body"}}
 </form>
 <p class="hint">Changing it signs you out everywhere else.</p>
 </section>
+
+{{if .Config.Version}}<p class="hint">capture {{.Config.Version}}</p>{{end}}
 {{end}}`
 
 const css = `:root { color-scheme: light dark; --fg: #1c1c1e; --bg: #f7f7f8; --card: #fff; --dim: #6e6e73;
