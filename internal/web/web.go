@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -31,6 +32,12 @@ import (
 	"capture/internal/intake"
 	"capture/internal/store"
 )
+
+//go:embed static/favicon.svg
+var faviconSVG []byte
+
+//go:embed static/apple-touch-icon.png
+var touchIconPNG []byte
 
 const (
 	CookieName = "__Host-capture"
@@ -78,6 +85,9 @@ func (h *Handler) Mux(health http.HandlerFunc) *http.ServeMux {
 		m.HandleFunc("GET /healthz", health)
 	}
 	m.HandleFunc("GET /app.css", h.css)
+	// No sign-in: iOS may fetch the home screen icon without the cookie.
+	m.HandleFunc("GET /favicon.svg", icon("image/svg+xml", faviconSVG))
+	m.HandleFunc("GET /apple-touch-icon.png", icon("image/png", touchIconPNG))
 	m.HandleFunc("GET /login", h.loginPage)
 	m.HandleFunc("POST /login", h.login)
 	m.HandleFunc("POST /logout", h.auth(h.logout))
@@ -186,7 +196,7 @@ func sameOrigin(r *http.Request) bool {
 func headers(w http.ResponseWriter) {
 	hd := w.Header()
 	hd.Set("Cache-Control", "no-store")
-	hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	hd.Set("X-Content-Type-Options", "nosniff")
 	hd.Set("Referrer-Policy", "same-origin")
 	hd.Set("X-Frame-Options", "DENY")
@@ -702,6 +712,15 @@ func (h *Handler) css(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "max-age=3600")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	fmt.Fprint(w, css)
+}
+
+func icon(contentType string, data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Write(data)
+	}
 }
 
 func (h *Handler) async(f func()) {
