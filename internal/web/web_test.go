@@ -89,7 +89,7 @@ func setup(t *testing.T) *rig {
 		},
 		NtfyTest: func(ctx context.Context, userID int64) (string, error) { return "1 due today", nil },
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Config:   Config{ModelPass: true, FastModel: "f", StrongModel: "s", DigestDefault: "07:00", VikunjaLink: "https://vk.example/"},
+		Config:   Config{ModelPass: true, FastModel: "f", StrongModel: "s", DigestDefault: "07:00", Version: "v9.8.7", VikunjaLink: "https://vk.example/"},
 		PerUser:  intake.NewLimiter(5, time.Minute),
 		Global:   intake.NewLimiter(50, time.Second),
 		Async:    func(f func()) { f() },
@@ -287,6 +287,9 @@ func TestSettings(t *testing.T) {
 	}
 	if strings.Contains(c.do(t, "GET", "/settings", nil, "").Body.String(), tok[1]) {
 		t.Fatal("token shown a second time")
+	}
+	if !strings.Contains(c.do(t, "GET", "/settings", nil, "").Body.String(), "capture v9.8.7") {
+		t.Fatal("the settings page does not show the version")
 	}
 	if w := c.post(t, "/settings/devices", url.Values{"name": {"<script>"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad name: %d", w.Code)

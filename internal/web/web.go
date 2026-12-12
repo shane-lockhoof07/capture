@@ -53,7 +53,8 @@ const (
 )
 
 type Config struct {
-	ModelPass     bool // the model pass is on (model-hub configured)
+	Version       string // the running build, shown on the settings page
+	ModelPass     bool   // the model pass is on (model-hub configured)
 	FastModel     string
 	StrongModel   string
 	NightlyCheck  bool

@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: ["**"] # tags: release.yml calls this workflow
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -42,6 +44,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render the base
         run: kubectl kustomize deploy/k8s/base > /dev/null
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, start and answer on both ports
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "APP_DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "CAPTURE_MASTER_KEYS=1:$(openssl rand -base64 32)"
+            echo "CAPTURE_VIKUNJA_URL=http://vikunja.invalid"
+          } > .env
+          docker compose up -d --build
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/healthz
+          # No token: the intake answers, and refuses.
+          test "$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8081/api/capture)" = 401
+      - if: failure()
+        run: docker compose logs
 
   secrets:
     runs-on: ubuntu-latest

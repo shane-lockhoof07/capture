@@ -50,11 +50,16 @@ import (
 	"capture/internal/web"
 )
 
+// version is set by the release build (-ldflags "-X main.version=v1.2.3").
+// Anything built another way says "dev".
+var version = "dev"
+
 const usage = `capture: voice notes into Vikunja
 
   capture serve                                 run the service
   capture migrate                               apply database migrations and exit
   capture new-master-key                        print a key for CAPTURE_MASTER_KEYS
+  capture version                               print the version
   capture user-add <username> [--admin] [--name "Display Name"]
   capture users
   capture set-password <username> [off]         set the password for the web page (asked for, hidden); off: no web sign-in
@@ -84,6 +89,10 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "new-master-key" {
 		fmt.Println("1:" + crypto.NewKey())
+		return
+	}
+	if cmd == "version" {
+		fmt.Println(version)
 		return
 	}
 	if cmd == "eval" {
@@ -142,6 +151,7 @@ func main() {
 }
 
 func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
+	log.Info("capture", "version", version)
 	keys := mustKeys()
 	if !keys.Configured() {
 		return crypto.ErrNoKey
@@ -153,6 +163,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Log:     log,
 	}
 	wcfg := web.Config{
+		Version:       version,
 		DigestDefault: env("CAPTURE_DIGEST_AT", "07:00"),
 		VikunjaLink:   os.Getenv("CAPTURE_VIKUNJA_LINK"),
 	}
