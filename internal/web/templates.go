@@ -212,6 +212,7 @@ const settingsHTML = `{{define "body"}}
 {{else if .Status}}
   {{if .Result}}<p class="{{if .Bad}}error{{else}}notice{{end}}">{{.Result}}{{if .Bad}}{{range .Job.Reasons}} Reason: {{.}}.{{end}}{{end}}</p>{{end}}
   {{if .CanUpdate}}<p><a class="button" href="/settings/update">Update to {{.Latest}}</a></p>
+  {{else if .Hold}}<p>Updates are on hold. <a href="/settings/update">Details</a></p>
   {{else if .Available}}<p><a href="/settings/update">How to update</a></p>{{end}}
   {{if .CheckError}}<p class="hint">Looking for new releases failed: {{.CheckError}}</p>{{end}}
 {{else}}
@@ -255,6 +256,10 @@ if you land on an error page, load it again. Nothing you've captured is lost.</p
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="to" value="{{.Latest}}">
     <button>Update to {{.Latest}}</button>
   </form>
+  {{else if .Hold}}
+  <p><b>Updates are on hold</b> until someone has looked at what went wrong{{if not .Bad}}: {{.Hold.Reason}}{{end}}.
+  A fixed release can be installed once the hold is lifted:</p>
+  <pre>kubectl -n app-updater exec deploy/app-updater -- /app-updater release-hold capture</pre>
   {{else}}
   <p>The button isn't available for this one:</p>
   <ul class="plain">{{range .Why}}<li>{{.}}</li>{{end}}</ul>

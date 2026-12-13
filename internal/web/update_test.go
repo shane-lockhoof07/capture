@@ -76,7 +76,7 @@ func TestUpdatePages(t *testing.T) {
 		"available":   {`{` + available + `,"can_update":true}`, "v1.1.0 is available", []string{button, "backed up first"}, "changes the database"},
 		"schema":      {`{` + available + `,"can_update":true,"schema_change":true}`, "Update to v1.1.0", []string{button, "changes the database"}, "http-equiv"},
 		"manual":      {`{` + available + `,"manual_steps":true,"why":["v1.1.0 <b>changes</b> more"]}`, "How to update", []string{"~/update.sh --version v1.1.0", "&lt;b&gt;changes"}, button},
-		"on hold":     {`{` + available + `,"why":["on hold: v1.1.0 failed"],"hold":{"reason":"x"},"job":{"from":"v1.0.0","to":"v1.1.0","phase":"done","outcome":"rolled-back","reasons":["it crashed"]}}`, "it crashed", []string{"v1.0.0 was put back", "it crashed", "on hold"}, button},
+		"on hold":     {`{` + available + `,"why":["on hold: v1.1.0 failed"],"hold":{"reason":"x"},"job":{"from":"v1.0.0","to":"v1.1.0","phase":"done","outcome":"rolled-back","reasons":["it crashed"]}}`, "it crashed", []string{"v1.0.0 was put back", "it crashed", "release-hold capture"}, button},
 		"newest":      {`{"current":"v1.1.0","latest":"v1.1.0","job":{"from":"v1.0.0","to":"v1.1.0","phase":"done","outcome":"deployed"}}`, "the newest release", []string{"Updated from v1.0.0 to v1.1.0."}, "<button>Update"},
 		"running":     {`{` + available + `,"job":{"from":"v1.0.0","to":"v1.1.0","phase":"backing-up"}}`, "Backing up the database", []string{`content="60;url=/settings/update"`, "Backing up"}, button},
 		"watching":    {`{"current":"v1.1.0","latest":"v1.1.0","job":{"from":"v1.0.0","to":"v1.1.0","phase":"watching"}}`, "watching it", []string{`content="20;`}, button},
