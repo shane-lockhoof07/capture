@@ -9,7 +9,8 @@ const layoutHTML = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>{{.Title}} · capture</title>
+{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}};url=/settings/update">
+{{end}}<title>{{.Title}} · capture</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -202,7 +203,71 @@ const settingsHTML = `{{define "body"}}
 <p class="hint">Changing it signs you out everywhere else.</p>
 </section>
 
+{{with .Update}}
+<section>
+<h2>Version</h2>
+<p>capture {{$.Config.Version}}{{if .Status}}{{if .Available}}. <b>{{.Latest}} is available.</b>{{else if .Latest}}, the newest release.{{end}}{{end}}</p>
+{{if .Phase}}
+<p class="notice">Updating to {{.Job.To}}: {{.Phase}}. <a href="/settings/update">Follow it</a></p>
+{{else if .Status}}
+  {{if .Result}}<p class="{{if .Bad}}error{{else}}notice{{end}}">{{.Result}}{{if .Bad}}{{range .Job.Reasons}} Reason: {{.}}.{{end}}{{end}}</p>{{end}}
+  {{if .CanUpdate}}<p><a class="button" href="/settings/update">Update to {{.Latest}}</a></p>
+  {{else if .Available}}<p><a href="/settings/update">How to update</a></p>{{end}}
+  {{if .CheckError}}<p class="hint">Looking for new releases failed: {{.CheckError}}</p>{{end}}
+{{else}}
+  {{if .Failed}}<p class="hint">The updater didn't answer, so this page can't tell whether there is a newer release.</p>{{end}}
+  <p><a href="https://github.com/shane-lockhoof07/capture/releases" target="_blank" rel="noopener noreferrer">Releases</a></p>
+  {{if .Command}}<p>To update, run this with the version you want:</p><pre>{{.Command}}</pre>{{end}}
+{{end}}
+</section>
+{{else}}
 {{if .Config.Version}}<p class="hint">capture {{.Config.Version}}</p>{{end}}
+{{end}}
+{{end}}`
+
+const updateHTML = `{{define "body"}}
+{{with .Update}}
+<section>
+<h1>Update</h1>
+{{if .Failed}}
+<p>The updater didn't answer. If an update is running, that can be normal for a moment.</p>
+<p><a class="button" href="/settings/update">Look again</a></p>
+{{else if .Phase}}
+<p class="notice" role="status">Updating from {{.Job.From}} to {{.Job.To}}: <b>{{.Phase}}</b>.</p>
+<p>This page reloads by itself. Capture is away for a few seconds while the new version starts;
+if you land on an error page, load it again. Nothing you've captured is lost.</p>
+<p><a class="button" href="/settings/update">Look now</a></p>
+{{else}}
+  {{if .Result}}<p class="{{if .Bad}}error{{else}}notice{{end}}" role="status">{{.Result}}</p>
+  {{if .Bad}}{{range .Job.Reasons}}<p>Reason: {{.}}</p>{{end}}{{end}}{{end}}
+  {{if not .Available}}
+  <p>Running {{.Current}}{{if .Latest}}, the newest release{{end}}.</p>
+  {{else}}
+  <p>Running <b>{{.Current}}</b>. <b>{{.Latest}}</b> is available{{if .URL}}:
+  <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">what changed</a>{{end}}.</p>
+  {{if .CanUpdate}}
+  <ul class="plain">
+    <li>The database is backed up first.</li>
+    {{if .SchemaChange}}<li><b>This release changes the database.</b> If the update fails, the old version comes back but the database keeps the change.</li>{{end}}
+    <li>Capture is away for a few seconds. If the new version isn't healthy, the old one is put back.</li>
+  </ul>
+  <form method="post" action="/settings/update">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="to" value="{{.Latest}}">
+    <button>Update to {{.Latest}}</button>
+  </form>
+  {{else}}
+  <p>The button isn't available for this one:</p>
+  <ul class="plain">{{range .Why}}<li>{{.}}</li>{{end}}</ul>
+  {{if .ManualSteps}}
+  <p>Read what changed, then {{if .Command}}run:</p><pre>{{.Command}}</pre>{{else}}follow "Update" in the README.</p>{{end}}
+  {{end}}
+  {{end}}
+  {{end}}
+  {{if .CheckError}}<p class="hint">Looking for new releases failed: {{.CheckError}}</p>{{end}}
+{{end}}
+<p><a href="/settings">Back to settings</a></p>
+</section>
+{{end}}
 {{end}}`
 
 const css = `:root { color-scheme: light dark; --fg: #1c1c1e; --bg: #f7f7f8; --card: #fff; --dim: #6e6e73;
@@ -224,6 +289,8 @@ input, textarea, select { font: inherit; color: var(--fg); background: var(--bg)
 label input, label select { display: block; width: 100%; margin-top: .25rem; }
 textarea { width: 100%; resize: vertical; min-height: 10rem; }
 button { font: inherit; border: 0; border-radius: 8px; padding: .5rem .9rem; background: var(--accent); color: #fff; cursor: pointer; }
+a.button { display: inline-block; border-radius: 8px; padding: .5rem .9rem; background: var(--accent); color: #fff; text-decoration: none; }
+pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem; overflow-x: auto; }
 button.small { padding: .25rem .6rem; font-size: .85rem; }
 button.link { background: none; color: var(--dim); padding: 0; }
 button.danger { background: var(--bad); }

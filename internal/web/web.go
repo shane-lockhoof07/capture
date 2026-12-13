@@ -60,6 +60,7 @@ type Config struct {
 	NightlyCheck  bool
 	DigestDefault string // HH:MM
 	VikunjaLink   string // Vikunja's address in the browser, for task links ("" = no links)
+	UpdateCommand string // how this install is updated by hand, "{version}" filled in ("" = see the README)
 }
 
 type Handler struct {
@@ -70,6 +71,7 @@ type Handler struct {
 	NewNtfyTopic func(ctx context.Context, userID int64) (string, error)
 	// NtfyTest sends the daily notification now and returns what it said.
 	NtfyTest func(ctx context.Context, userID int64) (string, error)
+	Updater  Updater // nil when none is set up
 	Log      *slog.Logger
 	Config   Config
 
@@ -96,6 +98,8 @@ func (h *Handler) Mux(health http.HandlerFunc) *http.ServeMux {
 	m.HandleFunc("POST /capture", h.auth(h.capture))
 	m.HandleFunc("POST /captures/{id}/retry", h.auth(h.retry))
 	m.HandleFunc("GET /settings", h.auth(h.settings))
+	m.HandleFunc("GET /settings/update", h.auth(h.updatePage))
+	m.HandleFunc("POST /settings/update", h.auth(h.updateStart))
 	m.HandleFunc("POST /settings/password", h.auth(h.password))
 	m.HandleFunc("POST /settings/digest", h.auth(h.digest))
 	m.HandleFunc("POST /settings/ntfy", h.auth(h.ntfy))
@@ -515,6 +519,9 @@ func (h *Handler) renderSettings(w http.ResponseWriter, r *http.Request, rc *req
 		p.DigestAt = h.Config.DigestDefault
 	}
 	p.NtfyOn = rc.User.NtfySealed != ""
+	if rc.User.IsAdmin {
+		p.Update = h.updateView(r.Context(), 3*time.Second) // the rest of the page shouldn't wait long
+	}
 	h.render(w, status, "settings", p)
 }
 
@@ -693,6 +700,9 @@ type page struct {
 	DigestAt string
 	NtfyOn   bool
 	Secret   *secret
+
+	Update  *updateView
+	Refresh int // seconds until the browser loads the page again; 0: never
 }
 
 func (h *Handler) page(rc *reqCtx, title string) page {
@@ -742,7 +752,7 @@ func upperFirst(s string) string {
 
 var pages = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for name, body := range map[string]string{"login": loginHTML, "home": homeHTML, "settings": settingsHTML} {
+	for name, body := range map[string]string{"login": loginHTML, "home": homeHTML, "settings": settingsHTML, "update": updateHTML} {
 		out[name] = template.Must(template.Must(template.New("layout").Parse(layoutHTML)).Parse(body))
 	}
 	return out

@@ -173,3 +173,8 @@ func (s *Store) CaptureStatusFor(ctx context.Context, userID, id int64) (Capture
 		FROM captures c LEFT JOIN devices d ON d.id = c.device_id
 		WHERE c.user_id = $1 AND c.id = $2`, userID, id))
 }
+
+// SetAdmin: admins can update capture from the settings page.
+func (s *Store) SetAdmin(ctx context.Context, username string, on bool) error {
+	return s.exec1(ctx, `UPDATE users SET is_admin = $2 WHERE username = $1`, username, on)
+}

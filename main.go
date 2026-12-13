@@ -17,6 +17,9 @@
 //	CAPTURE_COUNTDOWN_PROJECT  the project whose tasks are countdowns    (default Countdowns)
 //	CAPTURE_NTFY_URL       ntfy server for the daily notification        (default https://ntfy.sh)
 //	CAPTURE_DIGEST_AT      when the daily notification goes out, HH:MM   (default 07:00; each person can change theirs)
+//	CAPTURE_UPDATER_URL    app-updater, for the Update button in the settings (with CAPTURE_UPDATER_TOKEN)
+//	CAPTURE_UPDATER_TOKEN  capture's token there
+//	CAPTURE_UPDATE_COMMAND how to update this install by hand, shown to admins; {version} is filled in
 //	CAPTURE_VIKUNJA_LINK   what tapping the notification opens (e.g. Vikunja's address on the phone)
 package main
 
@@ -46,6 +49,7 @@ import (
 	"capture/internal/notify"
 	"capture/internal/sortlane"
 	"capture/internal/store"
+	"capture/internal/updater"
 	"capture/internal/vikunja"
 	"capture/internal/web"
 )
@@ -62,6 +66,7 @@ const usage = `capture: voice notes into Vikunja
   capture version                               print the version
   capture user-add <username> [--admin] [--name "Display Name"]
   capture users
+  capture set-admin <username> <on|off>         admins can update capture from the settings page
   capture set-password <username> [off]         set the password for the web page (asked for, hidden); off: no web sign-in
   capture vikunja-token <username>              read the person's Vikunja API token from stdin, check it, save it sealed
   capture inbox-project <username> <id|auto>    where raw captures land (auto: the project called "Inbox")
@@ -121,6 +126,8 @@ func main() {
 		err = userAdd(ctx, st, args)
 	case "users":
 		err = users(ctx, st)
+	case "set-admin":
+		err = setAdmin(ctx, st, args)
 	case "set-password":
 		err = setPassword(ctx, st, args)
 	case "vikunja-token":
@@ -166,6 +173,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Version:       version,
 		DigestDefault: env("CAPTURE_DIGEST_AT", "07:00"),
 		VikunjaLink:   os.Getenv("CAPTURE_VIKUNJA_LINK"),
+		UpdateCommand: os.Getenv("CAPTURE_UPDATE_COMMAND"),
 	}
 	var kick func()
 	if os.Getenv("MODELHUB_URL") != "" && os.Getenv("MODELHUB_TOKEN") != "" {
@@ -271,6 +279,11 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Global:  intake.NewLimiter(20, 10*time.Second),
 	}
 
+	if u, t := os.Getenv("CAPTURE_UPDATER_URL"), os.Getenv("CAPTURE_UPDATER_TOKEN"); u != "" && t != "" {
+		page.Updater = updater.New(u, t)
+		log.Info("update button on", "updater", u)
+	}
+
 	servers := []*http.Server{
 		newServer(env("CAPTURE_WEB_ADDR", ":8080"), page.Mux(health)),
 		newServer(env("CAPTURE_INTAKE_ADDR", ":8081"), in.Mux()),
@@ -310,6 +323,17 @@ func newServer(addr string, h http.Handler) *http.Server {
 }
 
 // ---- admin commands
+
+func setAdmin(ctx context.Context, st *store.Store, args []string) error {
+	if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+		return errors.New("usage: capture set-admin <username> <on|off>")
+	}
+	if err := st.SetAdmin(ctx, args[0], args[1] == "on"); err != nil {
+		return err
+	}
+	fmt.Printf("admin %s for %s\n", args[1], args[0])
+	return nil
+}
 
 func userAdd(ctx context.Context, st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("user-add", flag.ExitOnError)

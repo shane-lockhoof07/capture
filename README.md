@@ -68,6 +68,14 @@ the password; it's asked for, hidden):
 - **Settings**: make and revoke device tokens (shown once), turn the daily
   notification on or off, replace its topic, send a test, pick its time;
   change your password. Which models run is shown; it's set on the server.
+- **Version** (admins, in Settings): which version runs and, with
+  [app-updater](https://github.com/shane-lockhoof07/updater) set up, whether there is a
+  newer one and a button to install it. It backs up first and puts the old version back
+  if the new one isn't healthy. `capture set-admin <you> on` makes someone an admin.
+
+The button needs `CAPTURE_UPDATER_URL` and `CAPTURE_UPDATER_TOKEN`, and works on
+Kubernetes for now. `CAPTURE_UPDATE_COMMAND` (optional, `{version}` is filled in) is shown
+when an update has to be done by hand.
 
 The session cookie is `Secure`, so the page needs HTTPS: put it behind a TLS
 proxy (the homelab uses Tailscale Serve).
