@@ -1,4 +1,7 @@
 # Nightly dump to the capture-backups volume. Keeps the newest 14.
+# A Job made from this with BACKUP_TAG=pre-v1.2.0 writes
+# capture-pre-v1.2.0-<time>.dump instead (the newest 5 are kept), so a backup
+# before an update never replaces a nightly one.
 # Custom format; restore into an empty database with
 #   pg_restore --no-owner --no-privileges -U capture -d capture <file>
 apiVersion: batch/v1
@@ -39,7 +42,14 @@ spec:
                 - /bin/sh
                 - -euc
                 - |
-                  out="/backup/capture-$(date +%Y-%m-%d).dump"
+                  case "${BACKUP_TAG:-}" in
+                    "") out="/backup/capture-$(date +%Y-%m-%d).dump"
+                        mine="/backup/capture-[0-9]*.dump" keep=14 ;;
+                    pre-*[!A-Za-z0-9.-]*) echo "bad BACKUP_TAG" >&2; exit 1 ;;
+                    pre-*) out="/backup/capture-$BACKUP_TAG-$(date +%Y%m%dT%H%M%S).dump"
+                        mine="/backup/capture-pre-*.dump" keep=5 ;;
+                    *) echo "bad BACKUP_TAG" >&2; exit 1 ;;
+                  esac
                   # A new pod's network policy takes a moment to apply, and
                   # until then Postgres refuses it. Wait up to a minute.
                   i=0
@@ -53,7 +63,7 @@ spec:
                   pg_dump -h postgres -U capture -d capture -Fc -f "$out.tmp"
                   pg_restore --list "$out.tmp" >/dev/null
                   mv "$out.tmp" "$out"
-                  ls -1t /backup/capture-*.dump | tail -n +15 | xargs -r rm -f
+                  ls -1t $mine | tail -n +$((keep + 1)) | xargs -r rm -f
                   ls -l /backup
               env:
                 - name: PGPASSWORD
