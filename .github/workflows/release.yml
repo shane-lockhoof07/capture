@@ -1,6 +1,7 @@
 # Pushing a tag like v1.2.3 (on a commit that is on main) runs CI, builds the
 # image natively for amd64 and arm64, publishes it as
-# ghcr.io/<owner>/<repo>:v1.2.3 and creates the GitHub release.
+# ghcr.io/<owner>/<repo>:v1.2.3 and creates the GitHub release, with an
+# update.json for updaters (.github/update-json.sh).
 #
 #   git tag -a v1.2.3 -m "v1.2.3" && git push origin v1.2.3
 #
@@ -94,6 +95,10 @@ jobs:
       contents: write
       packages: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Sign in to the registry
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -109,10 +114,21 @@ jobs:
           tags=(-t "$IMAGE:$GITHUB_REF_NAME")
           [[ "$GITHUB_REF_NAME" == *-* ]] || tags+=(-t "$IMAGE:latest")
           docker buildx imagetools create "${tags[@]}" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+      - name: Describe the release for updaters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          digest="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_REF_NAME" --format '{{json .Manifest}}' | jq -er .digest)"
+          # The newest full release below this version.
+          releases="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')"
+          core="${GITHUB_REF_NAME%%-*}"
+          previous="$({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$releases" || true; echo "$core"; } | sort -uV | grep -xF -B1 "$core" | grep -vxF "$core" || true)"
+          bash .github/update-json.sh "$GITHUB_REF_NAME" "$previous" "$IMAGE@$digest" > update.json
+          cat update.json
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           args=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
           [[ "$GITHUB_REF_NAME" != *-* ]] || args+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${args[@]}"
+          gh release create "$GITHUB_REF_NAME" update.json -R "$GITHUB_REPOSITORY" "${args[@]}"

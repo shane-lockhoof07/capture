@@ -1,0 +1,502 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    kubernetes.io/metadata.name: capture
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  name: capture
+---
+apiVersion: v1
+data:
+  10-app-role.sh: |
+    #!/bin/sh
+    # Runs once, on an empty data directory, as the superuser (the postgres
+    # image's /docker-entrypoint-initdb.d). The capture role owns its database;
+    # the service never holds the superuser password.
+    set -eu
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres -v app_pw="$APP_DB_PASSWORD" <<'SQL'
+    CREATE ROLE capture LOGIN PASSWORD :'app_pw';
+    CREATE DATABASE capture OWNER capture;
+    REVOKE ALL ON DATABASE capture FROM PUBLIC;
+    GRANT CONNECT ON DATABASE capture TO capture;
+    SQL
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: capture
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: intake
+  namespace: capture
+spec:
+  ports:
+  - name: intake
+    port: 8081
+    targetPort: 8081
+  selector:
+    app: capture
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: capture
+spec:
+  ports:
+  - port: 5432
+    targetPort: 5432
+  selector:
+    app: postgres
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: capture
+spec:
+  ports:
+  - name: web
+    port: 8080
+    targetPort: 8080
+  selector:
+    app: capture
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: capture-backups
+  namespace: capture
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capture
+  namespace: capture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: capture
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: capture
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - serve
+        env:
+        - name: CAPTURE_VIKUNJA_URL
+          value: http://vikunja.vikunja.svc.cluster.local:3456
+        - name: TZ
+          value: America/Denver
+        envFrom:
+        - secretRef:
+            name: capture-app
+        - secretRef:
+            name: capture-modelhub
+            optional: true
+        image: localhost:32000/capture:latest
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 5
+          httpGet:
+            path: /healthz
+            port: web
+          initialDelaySeconds: 20
+          periodSeconds: 30
+        name: capture
+        ports:
+        - containerPort: 8080
+          name: web
+        - containerPort: 8081
+          name: intake
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: web
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: "1"
+            memory: 256Mi
+          requests:
+            cpu: 10m
+            memory: 24Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+      initContainers:
+      - args:
+        - migrate
+        envFrom:
+        - secretRef:
+            name: capture-app
+        image: localhost:32000/capture:latest
+        name: migrate
+        resources:
+          limits:
+            cpu: 500m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: capture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  serviceName: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - -c
+        - shared_buffers=32MB
+        - -c
+        - max_connections=20
+        - -c
+        - password_encryption=scram-sha-256
+        env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: postgres-password
+              name: capture-db
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: capture-db
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -h
+            - 127.0.0.1
+          failureThreshold: 5
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        name: postgres
+        ports:
+        - containerPort: 5432
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -h
+            - 127.0.0.1
+            - -U
+            - capture
+            - -d
+            - capture
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: "1"
+            memory: 384Mi
+          requests:
+            cpu: 25m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: data
+        - mountPath: /var/run/postgresql
+          name: run
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /docker-entrypoint-initdb.d
+          name: init
+          readOnly: true
+      securityContext:
+        fsGroup: 70
+        runAsGroup: 70
+        runAsNonRoot: true
+        runAsUser: 70
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      volumes:
+      - emptyDir:
+          sizeLimit: 1Mi
+        name: run
+      - emptyDir:
+          sizeLimit: 64Mi
+        name: tmp
+      - configMap:
+          defaultMode: 365
+          name: postgres-init
+        name: init
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: capture
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: db-backup
+        spec:
+          automountServiceAccountToken: false
+          containers:
+          - command:
+            - /bin/sh
+            - -euc
+            - |
+              case "${BACKUP_TAG:-}" in
+                "") out="/backup/capture-$(date +%Y-%m-%d).dump"
+                    mine="/backup/capture-[0-9]*.dump" keep=14 ;;
+                pre-*[!A-Za-z0-9.-]*) echo "bad BACKUP_TAG" >&2; exit 1 ;;
+                pre-*) out="/backup/capture-$BACKUP_TAG-$(date +%Y%m%dT%H%M%S).dump"
+                    mine="/backup/capture-pre-*.dump" keep=5 ;;
+                *) echo "bad BACKUP_TAG" >&2; exit 1 ;;
+              esac
+              # A new pod's network policy takes a moment to apply, and
+              # until then Postgres refuses it. Wait up to a minute.
+              i=0
+              until pg_isready -q -h postgres -U capture -d capture; do
+                i=$((i + 1)); [ "$i" -ge 30 ] && break
+                sleep 2
+              done
+              echo "database reachable after ~$((i * 2))s"
+              # Write beside, then rename: a failed run never leaves a
+              # truncated file that looks like a good backup.
+              pg_dump -h postgres -U capture -d capture -Fc -f "$out.tmp"
+              pg_restore --list "$out.tmp" >/dev/null
+              mv "$out.tmp" "$out"
+              ls -1t $mine | tail -n +$((keep + 1)) | xargs -r rm -f
+              ls -l /backup
+            env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: app-password
+                  name: capture-db
+            image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+            name: dump
+            resources:
+              limits:
+                cpu: 500m
+                memory: 256Mi
+              requests:
+                cpu: 10m
+                memory: 32Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /backup
+              name: backup
+          restartPolicy: OnFailure
+          securityContext:
+            fsGroup: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+          - name: backup
+            persistentVolumeClaim:
+              claimName: capture-backups
+  schedule: 50 3 * * *
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  timeZone: America/Denver
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: capture
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector: {}
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: capture
+  namespace: capture
+spec:
+  egress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+  - ports:
+    - port: 3456
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: vikunja
+      podSelector:
+        matchLabels:
+          app: vikunja
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 100.64.0.0/10
+        - 169.254.0.0/16
+  ingress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: capture
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-backup
+  namespace: capture
+spec:
+  egress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+  podSelector:
+    matchLabels:
+      app: db-backup
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: capture
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: capture
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: capture
+    - podSelector:
+        matchLabels:
+          app: db-backup
+    ports:
+    - port: 5432
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  - Egress

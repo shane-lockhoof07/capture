@@ -193,6 +193,10 @@ The tag runs CI, publishes `ghcr.io/shane-lockhoof07/capture:v1.2.3` for amd64 a
 arm64, and creates the GitHub release. `capture version`, the startup log and the
 settings page show what is running; builds that aren't releases say `dev`.
 
+Each release carries an `update.json`: the image by digest, whether the database
+changes, and whether more than the image changed (manifests, settings, `compose.yaml`),
+in which case follow the release notes instead of only swapping the image.
+
 ## Roadmap
 
 - [x] Intake, device tokens, raw capture into the Vikunja Inbox, retries
