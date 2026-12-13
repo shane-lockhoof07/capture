@@ -114,14 +114,24 @@ To run the code you have checked out instead of a release:
 
 ### Kubernetes
 
-Built for a single-node k3s with a local registry; it includes Postgres and a
-nightly dump:
+Built for a single-node k3s; it includes Postgres and a nightly dump:
 
 ```sh
 cp deploy/k8s/secrets.example.yaml /tmp/secrets.yaml   # fill in, apply, delete
 kubectl apply -f deploy/k8s/base/namespace.yaml && kubectl apply -f /tmp/secrets.yaml
-deploy/k8s-update.sh            # or --overlay <your overlay>
+deploy/k8s-update.sh --version v1.2.0   # a release; or also --overlay <your overlay>
 ```
+
+**Update** with the button in Settings (see [app-updater](https://github.com/shane-lockhoof07/updater)),
+or by hand: make a backup, check out the new version, and run the script with it.
+
+```sh
+kubectl -n capture create job --from=cronjob/db-backup before-update
+git fetch --tags && git checkout v1.3.0
+deploy/k8s-update.sh --version v1.3.0
+```
+
+Without `--version` the script applies the manifests and keeps the version that runs.
 
 ### Set up a person
 

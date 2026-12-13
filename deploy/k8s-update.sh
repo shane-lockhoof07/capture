@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 #
-# Build, push and roll out capture on a single-node k3s cluster.
+# Apply capture's manifests on a single-node k3s cluster and run a released
+# version of it. Nothing is built here: the images come from ghcr.io.
 #
-# Runs ON the node: the image is built locally and pushed to a local
-# registry, then the manifests are rendered with kustomize and applied.
-#
-#   deploy/k8s-update.sh                          base manifests
+#   deploy/k8s-update.sh --version v1.2.0         install or move to a release
+#   deploy/k8s-update.sh                          apply the manifests, keep the
+#                                                 version that runs now
 #   deploy/k8s-update.sh --overlay ../my/overlay  your ports, storage and URLs
-#   deploy/k8s-update.sh --skip-build             apply manifests only
+#
+# Check out the same version of this repo first (git checkout v1.2.0), so that
+# the manifests fit. Moving to another version does not back up: see README.
 #
 # First time? Create the Secrets (deploy/k8s/secrets.example.yaml).
 #
@@ -16,21 +18,21 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NS="capture"
 OVERLAY="$REPO/deploy/k8s/base"
-REGISTRY="localhost:32000"
-REBUILD=false
-SKIP_BUILD=false
+IMAGE="ghcr.io/shane-lockhoof07/capture"
+VERSION=""
 
-KUBECTL="kubectl"
-[[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+KUBECTL="${KUBECTL:-}"
+if [[ -z "$KUBECTL" ]]; then
+    KUBECTL="kubectl"
+    [[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+fi
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --overlay) OVERLAY="$(cd "$2" && pwd)"; shift 2 ;;
-        --registry) REGISTRY="$2"; shift 2 ;;
-        --rebuild) REBUILD=true; shift ;;
-        --skip-build) SKIP_BUILD=true; shift ;;
+        --version) VERSION="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
@@ -43,22 +45,34 @@ for s in capture-db capture-app; do
     fi
 done
 
-if ! $SKIP_BUILD; then
-    args=()
-    $REBUILD && args+=(--no-cache)
-    image="$REGISTRY/capture:latest"
-    echo "Building $image"
-    docker build "${args[@]}" \
-        --label "org.opencontainers.image.revision=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
-        -t "$image" "$REPO"
-    docker push "$image"
+# What runs now, with its digest if it has one (an Update button puts it there).
+running="$($KUBECTL get deployment capture -n "$NS" --ignore-not-found \
+    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="capture")].image}')"
+if [[ -n "$VERSION" ]]; then
+    [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+        { echo "--version is like v1.2.0" >&2; exit 1; }
+    image="$IMAGE:$VERSION"
+    [[ "$running" != "$image@"* ]] || image="$running"
+elif [[ "$running" == "$IMAGE:v"* ]]; then
+    image="$running"
+else
+    echo "No released version runs here yet (${running:-nothing does}): pass --version." >&2
+    echo "Releases: https://github.com/shane-lockhoof07/capture/releases" >&2
+    exit 1
 fi
 
-echo "Applying $OVERLAY"
-$KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY" | $KUBECTL apply -f -
+echo "Applying $OVERLAY with $image"
+manifests="$($KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY")"
+manifests="${manifests//"$IMAGE:latest"/$image}"
+# Every one of them, or the containers would run different versions.
+if grep -F "$IMAGE" <<<"$manifests" | grep -vqF "image: $image"; then
+    echo "The manifests name another version of $IMAGE; leave it at :latest there." >&2
+    exit 1
+fi
+$KUBECTL apply -f - <<<"$manifests"
 
-# The tag is always :latest, so a restart is what picks up a new build.
 $KUBECTL rollout status statefulset/postgres -n "$NS" --timeout=180s
-$KUBECTL rollout restart deployment/capture -n "$NS"
-$KUBECTL rollout status deployment/capture -n "$NS" --timeout=180s
-echo "Deployed."
+# The same image doesn't restart by itself, but a Secret may have changed.
+[[ "$image" != "$running" ]] || $KUBECTL rollout restart deployment/capture -n "$NS"
+$KUBECTL rollout status deployment/capture -n "$NS" --timeout=300s
+echo "Deployed $image"
