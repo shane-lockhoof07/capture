@@ -89,6 +89,14 @@ func TestDefaultRouteIsAPI(t *testing.T) {
 	}
 }
 
+func TestAlexaRoute(t *testing.T) {
+	h, fs, tok := newHandler(t, nil)
+	w, _ := post(h, "/api/capture", tok, `{"text":"call the dentist","route":"alexa"}`)
+	if w.Code != http.StatusOK || fs.routes[0] != "alexa" {
+		t.Fatalf("got %d via %v", w.Code, fs.routes)
+	}
+}
+
 func TestDeliveryFailureStillSucceeds(t *testing.T) {
 	var delivered int64
 	h, fs, tok := newHandler(t, func(_ context.Context, id int64) error {

@@ -1,0 +1,42 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "atlas",
+      "intents": [
+        {
+          "name": "WriteDownIntent",
+          "slots": [
+            { "name": "text", "type": "AMAZON.SearchQuery" }
+          ],
+          "samples": [
+            "write down {text}",
+            "write down to {text}",
+            "write down that {text}",
+            "jot down {text}",
+            "jot down to {text}",
+            "jot down that {text}",
+            "take down {text}",
+            "note {text}",
+            "note that {text}",
+            "note to {text}",
+            "make a note {text}",
+            "make a note to {text}",
+            "make a note that {text}",
+            "remember {text}",
+            "remember to {text}",
+            "remember that {text}",
+            "add a task {text}",
+            "add a task to {text}",
+            "capture {text}"
+          ]
+        },
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.NavigateHomeIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] }
+      ],
+      "types": []
+    }
+  }
+}

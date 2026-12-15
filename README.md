@@ -163,6 +163,13 @@ In the Shortcuts app, a new shortcut named **Capture**:
 
 "Hey Siri, Capture" now runs it.
 
+### From an Alexa: the Atlas skill
+
+"Alexa, ask Atlas to write down call the dentist tomorrow" sends the note to
+capture like the Shortcut does, with route `alexa`. Alexa Voice ID can pick
+whose Inbox it goes to. A private skill plus a small AWS Lambda function; set-up
+in [integrations/alexa](integrations/alexa/README.md).
+
 ### On the iPhone: widgets, a typed "Add Task", a daily notification
 
 **Widgets** ([phone/capture-widgets.js](phone/capture-widgets.js), for the
@@ -224,6 +231,7 @@ in which case follow the release notes instead of only swapping the image.
 - [x] Overnight pass with the large model; edits made by people are respected
 - [x] Web form for long text ("think hard"), status and settings page
 - [x] Wake-on-LAN for the model machine (through model-hub)
+- [x] Alexa skill "Atlas" (private skill + Lambda; Voice ID picks the Inbox)
 
 ## License
 
