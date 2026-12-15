@@ -30,7 +30,7 @@ sorted by a language model running on your own computer.
 
 The model picks projects by their **Vikunja descriptions**: write a line or
 two in each project's description saying what belongs there (and what
-doesn't). A project called "Daily" (`CAPTURE_TODAY_PROJECT`) collects small
+doesn't). A project called "Today" (`CAPTURE_TODAY_PROJECT`) collects small
 to-dos due today.
 
 Nothing you changed is overwritten: if you edit a task before a model
