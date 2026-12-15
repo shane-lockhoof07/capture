@@ -60,7 +60,7 @@ type Config struct {
 	// MinConfidence: a fast answer less sure than this is applied, and the
 	// capture is queued for the strong lane too.
 	MinConfidence float64
-	// TodayProject: the project for to-dos due today ("Daily"), if it exists.
+	// TodayProject: the project for to-dos due today ("Today"), if it exists.
 	TodayProject string
 	// FastWait: how long one pass waits on a fast request before moving on.
 	FastWait time.Duration
@@ -76,7 +76,7 @@ func DefaultConfig() Config {
 		LongWords:     120,
 		Triggers:      []string{"think about", "think hard", "plan", "break down"},
 		MinConfidence: 0.6,
-		TodayProject:  "Daily",
+		TodayProject:  "Today",
 		FastWait:      60 * time.Second,
 		NightlyCheck:  true,
 	}

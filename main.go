@@ -12,7 +12,7 @@
 //	MODELHUB_TOKEN         capture's app token there; with MODELHUB_URL, turns on the model pass
 //	CAPTURE_FAST_MODEL     the fast lane's model                         (default qwen3.5:9b)
 //	CAPTURE_STRONG_MODEL   the strong lane's model, "+think" to think    (default qwen3.5:35b)
-//	CAPTURE_TODAY_PROJECT  the project for to-dos due today              (default Daily)
+//	CAPTURE_TODAY_PROJECT  the project for to-dos due today              (default Today)
 //	CAPTURE_NIGHTLY_CHECK  "off": the strong model only gets unsure captures (default on)
 //	CAPTURE_COUNTDOWN_PROJECT  the project whose tasks are countdowns    (default Countdowns)
 //	CAPTURE_NTFY_URL       ntfy server for the daily notification        (default https://ntfy.sh)

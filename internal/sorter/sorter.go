@@ -29,7 +29,7 @@ type Input struct {
 	Text     string
 	Now      time.Time // when it was said, in the person's time zone
 	Projects []Project // the first is where anything unplaceable goes (the Inbox)
-	// Today names the project for to-dos due today (e.g. "Daily"), or "".
+	// Today names the project for to-dos due today (e.g. "Today"), or "".
 	// A task due today that would land in the first project goes there,
 	// and a task there that isn't due today goes back to the first project.
 	Today string
