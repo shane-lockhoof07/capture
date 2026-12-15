@@ -4,3 +4,5 @@
 *.out
 .env
 secrets.yaml
+__pycache__/
+/integrations/alexa/*.zip

@@ -420,7 +420,7 @@ type taskLink struct {
 func (h *Handler) row(c store.CaptureStatus) row {
 	r := row{ID: c.ID, When: c.ReceivedAt.Local().Format("Mon Jan 2, 3:04 PM"), Text: c.RawText}
 	r.From = map[string]string{"siri": "Siri", "web": "this page", "think": "this page (think hard)",
-		"widget": "widget", "api": "API"}[c.Route]
+		"widget": "widget", "api": "API", "alexa": "Alexa"}[c.Route]
 	if r.From == "" {
 		r.From = c.Route
 	}

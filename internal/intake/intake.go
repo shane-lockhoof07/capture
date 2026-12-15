@@ -29,7 +29,7 @@ const (
 
 // Routes a capture may name. The route decides the model policy (later
 // milestones); an unknown one is refused rather than guessed.
-var Routes = map[string]bool{"siri": true, "web": true, "api": true, "widget": true}
+var Routes = map[string]bool{"siri": true, "web": true, "api": true, "widget": true, "alexa": true}
 
 type Store interface {
 	DeviceByTokenHash(ctx context.Context, hash []byte) (store.Device, error)
