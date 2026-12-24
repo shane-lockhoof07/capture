@@ -80,6 +80,17 @@ when an update has to be done by hand.
 The session cookie is `Secure`, so the page needs HTTPS: put it behind a TLS
 proxy (the homelab uses Tailscale Serve).
 
+## Try it
+
+A demo with made-up data: no Vikunja, no model, nothing sent anywhere.
+
+```sh
+docker compose -f compose.demo.yaml up --build
+```
+
+Open <http://localhost:8080> and sign in as `demo` / `demo-password`. It is gone after
+`docker compose -f compose.demo.yaml down`.
+
 ## Run it
 
 It needs a [Vikunja](https://vikunja.io/docs/installing/) instance you already run.

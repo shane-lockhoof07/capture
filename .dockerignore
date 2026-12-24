@@ -5,3 +5,4 @@ docs
 *.md
 .env
 compose.yaml
+compose.demo.yaml

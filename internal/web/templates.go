@@ -45,7 +45,8 @@ const loginHTML = `{{define "body"}}
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
   <button>Sign in</button>
 </form>
-<p class="hint">No password yet? On the Pi: <code>capture set-password &lt;username&gt;</code></p>
+{{if .Config.Demo}}<p class="hint">This is a demo with made-up data. Sign in as <code>demo</code> / <code>demo-password</code>.</p>
+{{else}}<p class="hint">No password yet? On the Pi: <code>capture set-password &lt;username&gt;</code></p>{{end}}
 </section>
 {{end}}`
 

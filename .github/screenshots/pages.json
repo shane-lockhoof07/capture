@@ -1,0 +1,22 @@
+{
+  "_comment": "Pages the screenshot workflow can take. A page is taken when its 'view', anything the view imports, or one of its 'files' (a path, or a folder ending in /) changed. 'click' presses the button, tab or link with that exact text first, or each in a list in turn; 'css=...' for anything else. 'wide' adds a 1280px shot. 'default' is used when a 'global' file, which every page uses, changed.",
+  "default": ["captures", "settings"],
+  "max": 3,
+  "global": [
+    "internal/web/templates.go",
+    "internal/web/web.go",
+    "internal/demo/demo.go"
+  ],
+  "signIn": {
+    "path": "/login",
+    "form": true,
+    "accounts": {
+      "default": {"username": "demo", "password": "demo-password"}
+    }
+  },
+  "pages": [
+    {"name": "captures", "route": "/", "wide": true},
+    {"name": "settings", "route": "/settings", "files": ["internal/web/update.go"], "wide": true},
+    {"name": "sign-in", "route": "/login"}
+  ]
+}
