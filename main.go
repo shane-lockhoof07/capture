@@ -20,6 +20,7 @@
 //	CAPTURE_UPDATER_URL    app-updater, for the Update button in the settings (with CAPTURE_UPDATER_TOKEN)
 //	CAPTURE_UPDATER_TOKEN  capture's token there
 //	CAPTURE_UPDATE_COMMAND how to update this install by hand, shown to admins; {version} is filled in
+//	CAPTURE_DEMO           "true": made-up data in an empty database, nothing sent anywhere (compose.demo.yaml)
 //	CAPTURE_VIKUNJA_LINK   what tapping the notification opens (e.g. Vikunja's address on the phone)
 package main
 
@@ -42,6 +43,7 @@ import (
 
 	"capture/internal/agenda"
 	"capture/internal/crypto"
+	"capture/internal/demo"
 	"capture/internal/evalrun"
 	"capture/internal/inbox"
 	"capture/internal/intake"
@@ -159,13 +161,27 @@ func main() {
 
 func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 	log.Info("capture", "version", version)
-	keys := mustKeys()
+	demoMode := os.Getenv("CAPTURE_DEMO") == "true"
+	var keys *crypto.Keyring
+	var vikunjaURL string
+	if demoMode {
+		// A key for this run only: it seals nothing but the demo's own token.
+		var err error
+		if keys, err = crypto.Parse("1:" + crypto.NewKey()); err != nil {
+			return err
+		}
+		if vikunjaURL, err = demo.Start(ctx); err != nil {
+			return err
+		}
+	} else {
+		keys, vikunjaURL = mustKeys(), mustEnv("CAPTURE_VIKUNJA_URL")
+	}
 	if !keys.Configured() {
 		return crypto.ErrNoKey
 	}
 	d := &inbox.Deliverer{
 		Store:   st,
-		Vikunja: vikunja.New(mustEnv("CAPTURE_VIKUNJA_URL")),
+		Vikunja: vikunja.New(vikunjaURL),
 		Keys:    keys,
 		Log:     log,
 	}
@@ -176,7 +192,16 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		UpdateCommand: os.Getenv("CAPTURE_UPDATE_COMMAND"),
 	}
 	var kick func()
-	if os.Getenv("MODELHUB_URL") != "" && os.Getenv("MODELHUB_TOKEN") != "" {
+	if demoMode {
+		cfg := sortlane.DefaultConfig()
+		if err := demo.Seed(ctx, st, keys, cfg.FastModel, cfg.StrongModel, time.Now()); err != nil {
+			return err
+		}
+		// The page as with a model, though none runs.
+		wcfg.Demo, wcfg.VikunjaLink = true, ""
+		wcfg.ModelPass, wcfg.FastModel, wcfg.StrongModel, wcfg.NightlyCheck = true, cfg.FastModel, cfg.StrongModel, cfg.NightlyCheck
+		log.Warn("demo mode: made-up data, nothing is sent anywhere")
+	} else if os.Getenv("MODELHUB_URL") != "" && os.Getenv("MODELHUB_TOKEN") != "" {
 		cfg := sortlane.DefaultConfig()
 		cfg.FastModel = env("CAPTURE_FAST_MODEL", cfg.FastModel)
 		cfg.StrongModel = env("CAPTURE_STRONG_MODEL", cfg.StrongModel)
@@ -198,7 +223,9 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 	} else {
 		log.Info("model pass off: MODELHUB_URL / MODELHUB_TOKEN not set; captures stay as said")
 	}
-	go d.RetryLoop(ctx, time.Minute)
+	if !demoMode { // the demo keeps one capture waiting, to show it
+		go d.RetryLoop(ctx, time.Minute)
+	}
 
 	vk := d.Vikunja.(*vikunja.Client)
 	agendaFor := func(ctx context.Context, userID int64) (agenda.Agenda, error) {
@@ -212,7 +239,9 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		}
 		return agenda.Build(ctx, vk, token, time.Now(), env("CAPTURE_COUNTDOWN_PROJECT", "Countdowns"))
 	}
-	go dailyNotice(ctx, log, st, keys, agendaFor)
+	if !demoMode {
+		go dailyNotice(ctx, log, st, keys, agendaFor)
+	}
 
 	in := &intake.Handler{
 		Store:   st,
@@ -250,6 +279,9 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 			return topic, st.SetNtfyTopic(ctx, userID, sealed)
 		},
 		NtfyTest: func(ctx context.Context, userID int64) (string, error) {
+			if demoMode {
+				return "", errors.New("the demo sends no notifications")
+			}
 			u, err := st.UserByID(ctx, userID)
 			if err != nil {
 				return "", err
@@ -279,7 +311,7 @@ func serve(ctx context.Context, log *slog.Logger, st *store.Store) error {
 		Global:  intake.NewLimiter(20, 10*time.Second),
 	}
 
-	if u, t := os.Getenv("CAPTURE_UPDATER_URL"), os.Getenv("CAPTURE_UPDATER_TOKEN"); u != "" && t != "" {
+	if u, t := os.Getenv("CAPTURE_UPDATER_URL"), os.Getenv("CAPTURE_UPDATER_TOKEN"); u != "" && t != "" && !demoMode {
 		page.Updater = updater.New(u, t)
 		log.Info("update button on", "updater", u)
 	}

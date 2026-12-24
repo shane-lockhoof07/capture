@@ -60,6 +60,7 @@ type Config struct {
 	NightlyCheck  bool
 	DigestDefault string // HH:MM
 	VikunjaLink   string // Vikunja's address in the browser, for task links ("" = no links)
+	Demo          bool   // made-up data: the sign-in page shows the account
 	UpdateCommand string // how this install is updated by hand, "{version}" filled in ("" = see the README)
 }
 
@@ -209,7 +210,7 @@ func headers(w http.ResponseWriter) {
 
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
 	headers(w)
-	h.render(w, http.StatusOK, "login", page{Title: "Sign in"})
+	h.render(w, http.StatusOK, "login", page{Title: "Sign in", Config: h.Config})
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +227,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PostForm.Get("username"))
 	pw := r.PostForm.Get("password")
 	fail := func(status int, msg string) {
-		h.render(w, status, "login", page{Title: "Sign in", Error: msg, Username: username})
+		h.render(w, status, "login", page{Title: "Sign in", Error: msg, Username: username, Config: h.Config})
 	}
 	if !h.Global.Allow(0) {
 		fail(http.StatusTooManyRequests, "Too many sign-in attempts. Wait a few minutes.")
