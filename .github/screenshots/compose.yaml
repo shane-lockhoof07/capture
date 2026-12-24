@@ -1,0 +1,4 @@
+# For screenshots, on top of compose.demo.yaml: a port of its own choosing.
+services:
+  capture:
+    ports: !override ["127.0.0.1:${SHOTS_PORT:-8080}:8080"]
