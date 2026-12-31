@@ -135,6 +135,7 @@ type fakeHub struct {
 	state   string   // "" = done; "queued" holds every request
 	subs    []modelhub.Request
 	beats   int
+	gets    map[int64]int // how often each request was asked about
 }
 
 func (h *fakeHub) Submit(ctx context.Context, r modelhub.Request) (modelhub.State, error) {
@@ -147,6 +148,10 @@ func (h *fakeHub) Submit(ctx context.Context, r modelhub.Request) (modelhub.Stat
 func (h *fakeHub) Get(ctx context.Context, id int64, wait time.Duration) (modelhub.State, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.gets == nil {
+		h.gets = map[int64]int{}
+	}
+	h.gets[id]++
 	if h.state == "queued" || int(id) > len(h.replies) {
 		return modelhub.State{ID: id, State: "queued"}, nil
 	}
@@ -459,5 +464,52 @@ func TestUnreadableReplyIsRetriedThenGivenUp(t *testing.T) {
 	}
 	if r.fv.task(task)["title"] != "Feed the cat" {
 		t.Fatal("a failed sort must leave the raw task alone")
+	}
+}
+
+// While strong requests wait for the night, a new capture is sent on without
+// asking about each of them again.
+func TestNewCaptureSkipsWaitingStrongRequests(t *testing.T) {
+	r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.hub.state = "queued"
+	const waiting = 3
+	for range waiting {
+		r.capture(t, "think about the garden")
+	}
+	subs := func() int {
+		r.hub.mu.Lock()
+		defer r.hub.mu.Unlock()
+		return len(r.hub.subs)
+	}
+	until := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); subs() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d requests submitted, want %d", subs(), n)
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() { r.w.Run(ctx, time.Hour); close(done) }()
+	until(waiting)
+	r.capture(t, "think about the roof") // a strong one is still sent at once
+	until(waiting + 1)
+	r.capture(t, "buy milk")
+	until(waiting + 2)
+	cancel()
+	<-done
+	for id := int64(1); id <= waiting; id++ {
+		if n := r.hub.gets[id]; n != 1 {
+			t.Errorf("strong request %d was asked about %d times, want 1", id, n)
+		}
+	}
+	// A full step asks about them all.
+	r.w.Step(context.Background())
+	for id := int64(1); id <= waiting; id++ {
+		if n := r.hub.gets[id]; n != 2 {
+			t.Errorf("after a full step: request %d asked about %d times, want 2", id, n)
+		}
 	}
 }

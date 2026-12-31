@@ -247,7 +247,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if hash == "" {
 		hash = dummyHash // same work whether or not the person exists
 	}
-	ok, verr := VerifyPassword(hash, pw)
+	ok, verr := VerifyPassword(r.Context(), hash, pw)
+	if errors.Is(verr, ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		fail(http.StatusServiceUnavailable, busyMsg)
+		return
+	}
 	if verr != nil {
 		h.Log.Error("password hash unreadable", "user", u.ID)
 	}
@@ -270,6 +275,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
+
+const busyMsg = "Too many people are signing in at once. Try again in a moment."
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request, rc *reqCtx) {
 	if err := h.Store.DeleteSession(r.Context(), rc.hash); err != nil {
@@ -540,7 +547,17 @@ func (h *Handler) password(w http.ResponseWriter, r *http.Request, rc *reqCtx) {
 		h.renderSettings(w, r, rc, http.StatusTooManyRequests, p)
 		return
 	}
-	if ok, _ := VerifyPassword(hash, cur); !ok {
+	busy := func() {
+		w.Header().Set("Retry-After", "5")
+		p.Error = busyMsg
+		h.renderSettings(w, r, rc, http.StatusServiceUnavailable, p)
+	}
+	ok, err := VerifyPassword(r.Context(), hash, cur)
+	if errors.Is(err, ErrBusy) {
+		busy()
+		return
+	}
+	if !ok {
 		p.Error = "Your current password is wrong."
 	} else if nw != again {
 		p.Error = "The two new passwords differ."
@@ -551,7 +568,11 @@ func (h *Handler) password(w http.ResponseWriter, r *http.Request, rc *reqCtx) {
 		h.renderSettings(w, r, rc, http.StatusBadRequest, p)
 		return
 	}
-	nh, err := HashPassword(nw)
+	nh, err := HashPassword(r.Context(), nw)
+	if errors.Is(err, ErrBusy) {
+		busy()
+		return
+	}
 	if err == nil {
 		err = h.Store.SetPassword(r.Context(), rc.User.ID, nh)
 	}

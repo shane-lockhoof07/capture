@@ -13,7 +13,15 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// Every request to the intake runs this one, so it is prepared: Postgres
+	// plans it once per connection, and it takes one round trip, not two.
+	// database/sql prepares it again on a new connection.
+	deviceByHash *sql.Stmt
+}
+
+const maxConns = 8
 
 // Open connects and applies any pending migrations.
 func Open(ctx context.Context, url string) (*Store, error) {
@@ -22,8 +30,12 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		return nil, err
 	}
 	// A household's captures: a handful of connections is plenty.
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(2)
+	// All of them may stay open between requests: opening one costs Postgres
+	// far more (a password check, a new process) than a query does. After a
+	// busy moment the spare ones go.
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxConns)
+	db.SetConnMaxIdleTime(2 * time.Minute)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -35,7 +47,15 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if st.deviceByHash, err = db.PrepareContext(ctx, `
+		SELECT d.id, d.user_id, d.name, d.scope, d.token_hint, d.created_at
+		FROM devices d JOIN users u ON u.id = d.user_id
+		WHERE d.token_hash = $1 AND d.revoked_at IS NULL AND u.active`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("preparing the device lookup: %w", err)
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error                   { return s.db.Close() }
@@ -157,10 +177,7 @@ func (s *Store) CreateDevice(ctx context.Context, userID int64, name, scope stri
 // DeviceByTokenHash finds a usable device: not revoked, its owner active.
 func (s *Store) DeviceByTokenHash(ctx context.Context, hash []byte) (Device, error) {
 	var d Device
-	err := s.db.QueryRowContext(ctx, `
-		SELECT d.id, d.user_id, d.name, d.scope, d.token_hint, d.created_at
-		FROM devices d JOIN users u ON u.id = d.user_id
-		WHERE d.token_hash = $1 AND d.revoked_at IS NULL AND u.active`, hash).
+	err := s.deviceByHash.QueryRowContext(ctx, hash).
 		Scan(&d.ID, &d.UserID, &d.Name, &d.Scope, &d.Hint, &d.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
@@ -212,10 +229,14 @@ type Capture struct {
 	ReceivedAt    time.Time
 }
 
+// InsertCapture stores a capture and records the use of the device it came
+// from (nil: none). One statement, because the phone waits for it and every
+// commit waits for the disk.
 func (s *Store) InsertCapture(ctx context.Context, userID int64, deviceID *int64, route, text string) (int64, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO captures (user_id, device_id, route, raw_text) VALUES ($1, $2, $3, $4) RETURNING id`,
+	err := s.db.QueryRowContext(ctx, `
+		WITH used AS (UPDATE devices SET last_used_at = now() WHERE id = $2)
+		INSERT INTO captures (user_id, device_id, route, raw_text) VALUES ($1, $2, $3, $4) RETURNING id`,
 		userID, deviceID, route, text).Scan(&id)
 	return id, err
 }

@@ -20,23 +20,23 @@ import (
 )
 
 func TestPasswordHash(t *testing.T) {
-	h, err := HashPassword("correct horse battery")
+	h, err := HashPassword(context.Background(), "correct horse battery")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(h, "$argon2id$v=19$m=65536,t=3,p=2$") {
 		t.Fatalf("hash %s", h)
 	}
-	if ok, err := VerifyPassword(h, "correct horse battery"); !ok || err != nil {
+	if ok, err := VerifyPassword(context.Background(), h, "correct horse battery"); !ok || err != nil {
 		t.Fatal("right password refused", err)
 	}
-	if ok, _ := VerifyPassword(h, "correct horse batterY"); ok {
+	if ok, _ := VerifyPassword(context.Background(), h, "correct horse batterY"); ok {
 		t.Fatal("wrong password accepted")
 	}
-	if _, err := HashPassword("short"); err == nil {
+	if _, err := HashPassword(context.Background(), "short"); err == nil {
 		t.Fatal("short password accepted")
 	}
-	if _, err := VerifyPassword("$argon2id$v=19$m=999999999,t=1,p=1$AAAA$AAAA", "x"); err == nil {
+	if _, err := VerifyPassword(context.Background(), "$argon2id$v=19$m=999999999,t=1,p=1$AAAA$AAAA", "x"); err == nil {
 		t.Fatal("absurd parameters accepted")
 	}
 }
@@ -71,7 +71,7 @@ func setup(t *testing.T) *rig {
 	r := &rig{st: st}
 	r.uid, _ = st.CreateUser(ctx, "alex", "", false)
 	r.uid2, _ = st.CreateUser(ctx, "sam", "", false)
-	hash, _ := HashPassword(pw)
+	hash, _ := HashPassword(context.Background(), pw)
 	if err := st.SetPassword(ctx, r.uid, hash); err != nil {
 		t.Fatal(err)
 	}

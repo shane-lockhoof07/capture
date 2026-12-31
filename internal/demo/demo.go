@@ -75,7 +75,7 @@ func (v *fakeVikunja) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Seed fills an empty database; fast and strong are the models' names.
 func Seed(ctx context.Context, st *store.Store, keys *crypto.Keyring, fast, strong string, now time.Time) error {
-	hash, err := web.HashPassword(Password)
+	hash, err := web.HashPassword(ctx, Password)
 	if err != nil {
 		return err
 	}
