@@ -123,3 +123,30 @@ func TestInboxProjectDefault(t *testing.T) {
 		t.Fatal("0 should clear the inbox project")
 	}
 }
+
+func TestInsertCaptureRecordsTheDevicesUse(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	uid, _ := s.CreateUser(ctx, "alex", "", false)
+	used, _ := s.CreateDevice(ctx, uid, "phone", ScopeCapture, []byte("h1"), "abcd")
+	if _, err := s.CreateDevice(ctx, uid, "desk", ScopeCapture, []byte("h2"), "efgh"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.InsertCapture(ctx, uid, &used, "siri", "buy milk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := s.CaptureByID(ctx, id); err != nil || c.DeviceID == nil || *c.DeviceID != used || c.RawText != "buy milk" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := s.InsertCapture(ctx, uid, nil, "web", "from the page"); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := s.Devices(ctx, uid)
+	if err != nil || len(ds) != 2 {
+		t.Fatal(ds, err)
+	}
+	if ds[0].LastUsedAt == nil || time.Since(*ds[0].LastUsedAt).Abs() > time.Minute || ds[1].LastUsedAt != nil {
+		t.Fatalf("last used: %v and %v", ds[0].LastUsedAt, ds[1].LastUsedAt)
+	}
+}

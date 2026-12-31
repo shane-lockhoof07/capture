@@ -212,10 +212,14 @@ type Capture struct {
 	ReceivedAt    time.Time
 }
 
+// InsertCapture stores a capture and records the use of the device it came
+// from (nil: none). One statement, because the phone waits for it and every
+// commit waits for the disk.
 func (s *Store) InsertCapture(ctx context.Context, userID int64, deviceID *int64, route, text string) (int64, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO captures (user_id, device_id, route, raw_text) VALUES ($1, $2, $3, $4) RETURNING id`,
+	err := s.db.QueryRowContext(ctx, `
+		WITH used AS (UPDATE devices SET last_used_at = now() WHERE id = $2)
+		INSERT INTO captures (user_id, device_id, route, raw_text) VALUES ($1, $2, $3, $4) RETURNING id`,
 		userID, deviceID, route, text).Scan(&id)
 	return id, err
 }

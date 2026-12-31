@@ -133,9 +133,6 @@ func (h *Handler) capture(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusServiceUnavailable, reply{Message: "Capture is unavailable right now. Try again in a minute."})
 		return
 	}
-	if err := h.Store.TouchDevice(ctx, dev.ID); err != nil {
-		h.Log.Warn("touching device", "device", dev.ID, "err", err)
-	}
 	h.Log.Info("capture received", "capture", id, "device", dev.ID, "route", route, "chars", len(text))
 
 	// The capture is safe in the database: that's the success the phone
