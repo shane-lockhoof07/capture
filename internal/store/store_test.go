@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -149,4 +150,38 @@ func TestInsertCaptureRecordsTheDevicesUse(t *testing.T) {
 	if ds[0].LastUsedAt == nil || time.Since(*ds[0].LastUsedAt).Abs() > time.Minute || ds[1].LastUsedAt != nil {
 		t.Fatalf("last used: %v and %v", ds[0].LastUsedAt, ds[1].LastUsedAt)
 	}
+}
+
+// Requests at the same time reuse the open connections.
+func TestConnectionsAreKept(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for range 20 {
+		var wg sync.WaitGroup
+		for range maxConns {
+			wg.Go(func() {
+				if _, err := s.DeviceByTokenHash(ctx, []byte("nobody")); !errors.Is(err, ErrNotFound) {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	if st := s.db.Stats(); st.MaxIdleClosed != 0 || st.OpenConnections > maxConns {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func BenchmarkDeviceLookupsAtOnce(b *testing.B) {
+	s := testStore(b)
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.SetParallelism(1)
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if _, err := s.DeviceByTokenHash(ctx, []byte("nobody")); !errors.Is(err, ErrNotFound) {
+				b.Error(err)
+			}
+		}
+	})
 }

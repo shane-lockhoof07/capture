@@ -15,6 +15,8 @@ var ErrNotFound = errors.New("not found")
 
 type Store struct{ db *sql.DB }
 
+const maxConns = 8
+
 // Open connects and applies any pending migrations.
 func Open(ctx context.Context, url string) (*Store, error) {
 	db, err := sql.Open("postgres", url)
@@ -22,8 +24,12 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		return nil, err
 	}
 	// A household's captures: a handful of connections is plenty.
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(2)
+	// All of them may stay open between requests: opening one costs Postgres
+	// far more (a password check, a new process) than a query does. After a
+	// busy moment the spare ones go.
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxConns)
+	db.SetConnMaxIdleTime(2 * time.Minute)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
