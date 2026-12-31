@@ -41,7 +41,7 @@ func TestDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := web.VerifyPassword(hash, Password); err != nil || !ok {
+	if ok, err := web.VerifyPassword(ctx, hash, Password); err != nil || !ok {
 		t.Fatalf("the published password doesn't work: %v %v", ok, err)
 	}
 	cs, err := st.RecentCaptures(ctx, u.ID, 40)

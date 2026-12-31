@@ -786,7 +786,7 @@ func setPassword(ctx context.Context, st *store.Store, args []string) error {
 	if pw != again {
 		return errors.New("the two passwords differ")
 	}
-	hash, err := web.HashPassword(pw)
+	hash, err := web.HashPassword(ctx, pw)
 	if err != nil {
 		return err
 	}
