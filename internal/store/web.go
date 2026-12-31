@@ -62,27 +62,35 @@ func (s *Store) CreateSession(ctx context.Context, hash []byte, userID int64, cs
 	return err
 }
 
+// seenEvery is how often a session's use is written down. A write waits for
+// the disk, which is most of the time a page takes, and `idle` is days.
+const seenEvery = 5 * time.Minute
+
 // SessionByHash finds a live session: not expired, used within `idle`, its
-// owner active and still with a password. It records the use.
+// owner active and still with a password. It records the use, to within
+// seenEvery.
 func (s *Store) SessionByHash(ctx context.Context, hash []byte, idle time.Duration) (Session, User, error) {
 	var se Session
 	var u User
+	var stale bool
 	row := s.db.QueryRowContext(ctx, `
-		UPDATE sessions se SET seen_at = now()
-		FROM users u
-		WHERE se.token_hash = $1 AND u.id = se.user_id
-		  AND se.expires_at > now() AND se.seen_at > now() - make_interval(secs => $2)
-		  AND u.active AND u.password_hash IS NOT NULL
-		RETURNING se.user_id, se.csrf, se.expires_at,
+		SELECT se.user_id, se.csrf, se.expires_at, se.seen_at < now() - make_interval(secs => $3),
 		  u.id, u.username, u.display_name, u.is_admin, u.active,
 		  COALESCE(u.vikunja_token_sealed, ''), COALESCE(u.inbox_project_id, 0),
 		  COALESCE(u.ntfy_topic_sealed, ''), COALESCE(to_char(u.digest_sent_on, 'YYYY-MM-DD'), ''),
-		  COALESCE(u.digest_at, ''), true`, hash, idle.Seconds())
-	err := row.Scan(&se.UserID, &se.CSRF, &se.ExpiresAt,
+		  COALESCE(u.digest_at, ''), true
+		FROM sessions se JOIN users u ON u.id = se.user_id
+		WHERE se.token_hash = $1
+		  AND se.expires_at > now() AND se.seen_at > now() - make_interval(secs => $2)
+		  AND u.active AND u.password_hash IS NOT NULL`, hash, idle.Seconds(), seenEvery.Seconds())
+	err := row.Scan(&se.UserID, &se.CSRF, &se.ExpiresAt, &stale,
 		&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Active, &u.TokenSealed, &u.InboxProjectID,
 		&u.NtfySealed, &u.DigestSentOn, &u.DigestAt, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return se, u, ErrNotFound
+	}
+	if err == nil && stale {
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = now() WHERE token_hash = $1`, hash)
 	}
 	return se, u, err
 }
