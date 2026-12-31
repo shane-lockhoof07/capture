@@ -13,7 +13,13 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// Every request to the intake runs this one, so it is prepared: Postgres
+	// plans it once per connection, and it takes one round trip, not two.
+	// database/sql prepares it again on a new connection.
+	deviceByHash *sql.Stmt
+}
 
 const maxConns = 8
 
@@ -41,7 +47,15 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if st.deviceByHash, err = db.PrepareContext(ctx, `
+		SELECT d.id, d.user_id, d.name, d.scope, d.token_hint, d.created_at
+		FROM devices d JOIN users u ON u.id = d.user_id
+		WHERE d.token_hash = $1 AND d.revoked_at IS NULL AND u.active`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("preparing the device lookup: %w", err)
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error                   { return s.db.Close() }
@@ -163,10 +177,7 @@ func (s *Store) CreateDevice(ctx context.Context, userID int64, name, scope stri
 // DeviceByTokenHash finds a usable device: not revoked, its owner active.
 func (s *Store) DeviceByTokenHash(ctx context.Context, hash []byte) (Device, error) {
 	var d Device
-	err := s.db.QueryRowContext(ctx, `
-		SELECT d.id, d.user_id, d.name, d.scope, d.token_hint, d.created_at
-		FROM devices d JOIN users u ON u.id = d.user_id
-		WHERE d.token_hash = $1 AND d.revoked_at IS NULL AND u.active`, hash).
+	err := s.deviceByHash.QueryRowContext(ctx, hash).
 		Scan(&d.ID, &d.UserID, &d.Name, &d.Scope, &d.Hint, &d.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound

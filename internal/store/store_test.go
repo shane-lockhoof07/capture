@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"sync"
@@ -184,4 +185,37 @@ func BenchmarkDeviceLookupsAtOnce(b *testing.B) {
 			}
 		}
 	})
+}
+
+// The prepared device lookup survives Postgres dropping every connection
+// (a restart).
+func TestDeviceLookupAfterLostConnections(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	uid, _ := s.CreateUser(ctx, "alex", "", false)
+	if _, err := s.CreateDevice(ctx, uid, "phone", ScopeCapture, []byte("h1"), "abcd"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeviceByTokenHash(ctx, []byte("h1")); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("postgres", os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()`); err != nil {
+		t.Fatal(err)
+	}
+	// The first query on a cut connection may fail, as any query would.
+	for i := 0; ; i++ {
+		d, err := s.DeviceByTokenHash(ctx, []byte("h1"))
+		if err == nil && d.UserID == uid {
+			break
+		}
+		if i == maxConns {
+			t.Fatal("the lookup didn't recover:", err)
+		}
+	}
 }
