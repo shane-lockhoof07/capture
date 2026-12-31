@@ -165,9 +165,17 @@ func (w *Worker) Run(ctx context.Context, every time.Duration) {
 	kick := w.kicks()
 	t := time.NewTicker(every)
 	defer t.Stop()
-	var lastBeat time.Time
+	var lastBeat, lastStrong time.Time
 	for {
-		w.Step(ctx)
+		// Requests out to the strong model are asked about once a minute, not
+		// each time: it runs at night, so by day they only wait, and a
+		// person's new capture shouldn't wait behind them.
+		if time.Since(lastStrong) >= strongEvery {
+			lastStrong = time.Now()
+			w.Step(ctx)
+		} else {
+			w.step(ctx, false)
+		}
 		if time.Since(lastBeat) >= time.Minute {
 			w.heartbeat(ctx)
 			lastBeat = time.Now()
@@ -180,6 +188,8 @@ func (w *Worker) Run(ctx context.Context, every time.Duration) {
 		}
 	}
 }
+
+const strongEvery = time.Minute
 
 func (w *Worker) heartbeat(ctx context.Context) {
 	n, oldest, err := w.Store.SortWaiting(ctx)
@@ -195,7 +205,11 @@ func (w *Worker) heartbeat(ctx context.Context) {
 
 // Step handles every pending capture once: submit what has no request out,
 // collect what has finished.
-func (w *Worker) Step(ctx context.Context) {
+func (w *Worker) Step(ctx context.Context) { w.step(ctx, true) }
+
+// step is Step; without `strong` it leaves out requests already out to the
+// strong model.
+func (w *Worker) step(ctx context.Context, strong bool) {
 	cs, err := w.Store.PendingSorts(ctx, 50)
 	if err != nil {
 		w.Log.Error("listing captures to sort", "err", err)
@@ -204,6 +218,9 @@ func (w *Worker) Step(ctx context.Context) {
 	for _, c := range cs {
 		if ctx.Err() != nil {
 			return
+		}
+		if !strong && c.Lane == "strong" && c.RequestID != 0 {
+			continue
 		}
 		if err := w.one(ctx, c); err != nil {
 			wait := time.Duration(1<<min(c.SortAttempt, 6)) * time.Minute
